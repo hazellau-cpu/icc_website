@@ -1,5 +1,10 @@
 const { DASHBOARD_SHEET_NAMES } = require('./sheets-workspace-store');
 
+const DASHBOARD_VIEW_NAMES = [
+  'READ ME - Views', 'View - Programmes', 'View - Curriculum', 'View - Robots',
+  'View - Components', 'View - Inventory Library', 'View - Saved Edits',
+];
+
 async function readStarterSheet({ spreadsheetId, getAccessToken, fetchImpl = fetch, includeProgress = true }) {
   if (!/^[a-zA-Z0-9_-]+$/.test(spreadsheetId || '')) throw new Error('Invalid starter Sheet configuration.');
   const token = await getAccessToken();
@@ -13,7 +18,8 @@ async function readStarterSheet({ spreadsheetId, getAccessToken, fetchImpl = fet
     || metadata.sheets.some((sheet) => typeof sheet.properties?.title !== 'string' || !sheet.properties.title)) {
     throw new Error('Starter Sheet tab list is invalid.');
   }
-  const starterSheets = metadata.sheets.filter((sheet) => !DASHBOARD_SHEET_NAMES.includes(sheet.properties.title));
+  const starterSheets = metadata.sheets.filter((sheet) => !DASHBOARD_SHEET_NAMES.includes(sheet.properties.title)
+    && !DASHBOARD_VIEW_NAMES.includes(sheet.properties.title));
   if (!starterSheets.length) throw new Error('Starter Sheet has no student tabs.');
   const url = new URL(`${base}/values:batchGet`);
   for (const sheet of starterSheets) {

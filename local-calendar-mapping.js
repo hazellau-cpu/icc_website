@@ -2,7 +2,7 @@
   const normalizeId = (value) => String(value || '').trim().toUpperCase();
   const typeForCourse = (value) => {
     const course = String(value || '').trim();
-    if (/^(aikiro|robokit|uaro|robot)/i.test(course)) return 'Robot';
+    if (/^(aikiro|airobo|robokit|uaro|robot)/i.test(course)) return 'Robot';
     if (/^(cs\d|coding|codemonkey|code\s*(combat|academy))/i.test(course)) return 'Coding';
     if (/^math/i.test(course)) return 'Math';
     return '';

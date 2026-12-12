@@ -34,6 +34,8 @@ const apiTokenKey = 'icc-api-access-token';
 const userEmailKey = 'icc-authenticated-user-email';
 const localDemoSessionKey = 'icc-local-demo-email';
 const isLocalHost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+const workspaceEditorId = crypto.randomUUID();
+let workspaceEditorUsed = false;
 const sheetsReadOnlyPreview = isLocalHost && window.ICC_LOCAL_SHEETS_WORKSPACE_PREVIEW === true;
 const localWorkspaceAllowed = !sheetsReadOnlyPreview && (window.ICC_FORCE_LOCAL_PREVIEW || isLocalHost);
 const localDemoEnabled = isLocalHost && window.ICC_LOCAL_DEMO_LOGIN === true;
@@ -100,7 +102,7 @@ function updateAuthButton() {
   if (workspaceMode) workspaceMode.textContent = localWorkspaceAllowed ? 'Local workspace' : 'Protected workspace';
   if (workspaceModeDetail) workspaceModeDetail.textContent = localWorkspaceAllowed
     ? 'Changes saved in this browser'
-    : sheetsWorkspaceMode ? 'Shared Sheets · one editor at a time'
+    : sheetsWorkspaceMode ? 'Shared Sheets · multiple viewers, one editor'
       : iapAuthEnabled ? 'Access controlled by Google IAP'
       : getAccessToken() ? 'Connected to the protected backend' : 'Sign in to continue';
 }
@@ -213,6 +215,10 @@ async function apiRequest(endpoint, method = 'GET', body, timeoutMs = sheetsWork
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) throw new Error('API base URL is not configured by the workspace administrator.');
   const headers = { Accept: 'application/json' };
+  if (sheetsWorkspaceMode && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    headers['X-Workspace-Editor'] = workspaceEditorId;
+    workspaceEditorUsed = true;
+  }
   const token = getAccessToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) { headers['Content-Type'] = 'application/json'; }
@@ -235,6 +241,12 @@ async function apiRequest(endpoint, method = 'GET', body, timeoutMs = sheetsWork
   return data;
 }
 window.apiRequest = apiRequest;
+window.addEventListener('pagehide', () => {
+  if (!sheetsWorkspaceMode || !workspaceEditorUsed || !getApiBaseUrl()) return;
+  fetch(`${getApiBaseUrl()}/workspace/editor/release`, {
+    method: 'POST', headers: { 'X-Workspace-Editor': workspaceEditorId }, keepalive: true,
+  }).catch((error) => console.error('Unable to release workspace editor access:', error));
+});
 
 const escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const saveStatus = document.querySelector('#workspaceSaveStatus');
@@ -259,7 +271,7 @@ const save = (key, value) => {
   if (!iapAuthEnabled || ['borrowings', 'inventory'].includes(key)) return;
   const snapshot = JSON.parse(JSON.stringify(value));
   const previous = sharedSaveQueues.get(key) || Promise.resolve();
-  const write = (sheetsWorkspaceMode ? previous : previous.catch(() => {})).then(async () => {
+  const write = previous.catch(() => {}).then(async () => {
     setSaveStatus('Saving shared changes…');
     const response = await apiRequest(`/workspace/edits/${encodeURIComponent(key)}`, 'PUT', {
       expected_version: sharedEditVersions[key] || 0,
@@ -1416,7 +1428,7 @@ function renderTodaysStudents() {
 */
 
 function renderStudents() {
-  const kits = ['AIKIRO', 'ROBOKIT', 'UARO'];
+  const kits = ['AIKIRO', 'ROBOKIT', 'UARO', 'AIRobo'];
   const unmatchedStarterRows = state.starterRobotHistory.filter((row) =>
     !state.robotStudents.some((student) => starterProgressMatches(row, student))).length;
   const studentRow = (student, index) => [
@@ -1427,8 +1439,12 @@ function renderStudents() {
     carryMasterMarkup(student)
   ];
   const sections = kits.map((kit) => {
-    const students = state.robotStudents.map((student, index) => ({ student, index })).filter(({ student }) =>
-      String(state.starterProgressSource && student.program === 'Not assigned' ? student.sourceRow?.['Course type'] : studentProgramme(student)).toUpperCase().startsWith(kit));
+    const students = state.robotStudents.map((student, index) => ({ student, index })).filter(({ student }) => {
+      const sourceCourse = String(student.sourceRow?.['Course type'] || '');
+      const group = /^airobo/i.test(sourceCourse) ? sourceCourse
+        : state.starterProgressSource && student.program === 'Not assigned' ? sourceCourse : studentProgramme(student);
+      return String(group).toUpperCase().startsWith(kit.toUpperCase());
+    });
     return `<section class="robot-student-group robot-group-${kit.toLowerCase()}"><div class="section-header compact"><div><span class="eyebrow">ROBOT PROGRAMME</span><h2>${kit} Students</h2></div><span class="group-count">${students.length} students</span></div>${table(['Student', 'Programme', 'Current robot', 'Progress', 'Robot carry status'], students.map(({ student, index }) => studentRow(student, index)), `robot-master-table robot-master-${kit.toLowerCase()}`)}</section>`;
   }).join('');
   const starterWarning = unmatchedStarterRows

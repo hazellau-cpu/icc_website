@@ -38,7 +38,7 @@ test('matches only student ID and course; keeps missing and ambiguous records fo
   };
   const events = [
     { id: '1', studentId: 'st1', course: 'Code Combat Lv1', start: '2026-11-13T11:00:00+08:00', end: '2026-11-13T12:00:00+08:00' },
-    { id: '2', studentId: 'ST1', course: 'AIKIRO', start: '2026-11-13', end: '2026-11-14' },
+    { id: '2', studentId: 'ST1', course: 'AIRobo', start: '2026-11-13', end: '2026-11-14' },
     { id: '3', studentId: 'missing', course: 'Math' },
     { id: '4', studentId: '', course: 'Math' },
   ];

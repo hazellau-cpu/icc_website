@@ -41,6 +41,9 @@ test('ignores dashboard storage tabs while retaining starter demographics', asyn
     { name: 'First', rows: [header, ['ST1', 'A', '', '', '2020']] },
     { name: 'Dashboard Library', rows: [['Collection', 'Record']] },
     { name: 'Dashboard State', rows: [['Key', 'Version']] },
+    ...['READ ME - Views', 'View - Programmes', 'View - Curriculum', 'View - Robots',
+      'View - Components', 'View - Inventory Library', 'View - Saved Edits']
+      .map((name) => ({ name, rows: [] })),
   ]), [{ studentId: 'ST1', yearOfBirth: '2020' }]);
   await assert.rejects(reader([{ name: 'Dashboard Library', rows: [] }, { name: 'Dashboard State', rows: [] }]), /no student tabs/);
 });

@@ -14,6 +14,7 @@ const { merge: mergeLiveSheets, applyStarterBirthYears } = require('../local-liv
 const { authenticatePassword } = require('./password-auth');
 const { createSheetsWorkspaceStore } = require('./sheets-workspace-store');
 const { createSheetsWorkspaceRouter, WorkspaceConflictError } = require('./sheets-workspace');
+const { createWorkspaceEditorLease } = require('./workspace-editor-lease');
 
 const port = Number(process.env.PORT || 8080);
 const jwtSecret = process.env.JWT_SECRET || '';
@@ -72,6 +73,7 @@ const sheetsWorkspace = workspaceStorage === 'sheets' ? createSheetsWorkspaceRou
     return { ...workspace, robotStudents: result.students };
   },
 }) : null;
+const workspaceEditorLease = sheetsWorkspace ? createWorkspaceEditorLease() : null;
 const sheetsJamesRouter = sheetsWorkspace ? createJamesRouter({
   storage: sheetsWorkspace.jamesStorage, jwtSecret: approvalTokenSecret,
   reviewDisabledReason: starterSheetToken ? 'Robot progress is managed by the starter Sheet and lesson logs.' : '',
@@ -101,7 +103,7 @@ const sharedEditKeys = new Set([
 ]);
 
 function send(response, status, body) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': corsOrigin, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS' });
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': corsOrigin, 'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Workspace-Editor', 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS' });
   response.end(JSON.stringify(body));
 }
 function base64url(value) { return Buffer.from(value).toString('base64url'); }
@@ -453,7 +455,20 @@ const server = http.createServer(async (request, response) => {
       return send(response, 200, { user: request.authenticatedUser });
     }
     if (sheetsWorkspace) {
+      if (request.method === 'POST' && url.pathname === '/workspace/editor/release') {
+        const released = workspaceEditorLease.release(request.authenticatedUser.email, request.headers['x-workspace-editor']);
+        return released ? send(response, 200, { released: true }) : send(response, 409, { detail: 'This session does not hold the editor lease.' });
+      }
+      let finishEdit;
       try {
+        const mutatingWorkspaceRequest = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
+          && (url.pathname.startsWith('/workspace/edits/') || url.pathname === '/centre-inventory'
+            || url.pathname.startsWith('/centre-inventory/') || url.pathname === '/borrowings'
+            || url.pathname.startsWith('/borrowings/') || url.pathname === '/robot-progress/accept');
+        if (mutatingWorkspaceRequest) {
+          finishEdit = workspaceEditorLease.begin(request.authenticatedUser.email, request.headers['x-workspace-editor']);
+          if (!finishEdit) return send(response, 423, { detail: 'Another session is editing, or the editor session is invalid. Try again after five minutes of inactivity.' });
+        }
         if (await sheetsWorkspace.handle(request, response, url, readJson, send)) return undefined;
         if (url.pathname === '/robot-progress/preview' || url.pathname === '/robot-progress/accept') {
           if (!starterSheetToken && approvalTokenSecret.length < 32) return send(response, 503, { detail: 'Robot progress review is not configured.' });
@@ -465,6 +480,8 @@ const server = http.createServer(async (request, response) => {
         if (error.statusCode) return send(response, error.statusCode, { detail: error.message });
         console.error('Sheets workspace request failed:', error.message);
         return send(response, 503, { detail: 'Dashboard Sheets are unavailable. Contact the administrator.' });
+      } finally {
+        if (finishEdit) finishEdit();
       }
       if (!['/calendar/today', '/calendar/next'].includes(url.pathname)) {
         return send(response, 501, { detail: 'This endpoint is not available in Sheets workspace mode.' });

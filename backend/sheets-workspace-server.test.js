@@ -60,7 +60,7 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   });
   if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  const protectedHeaders = { 'x-goog-iap-jwt-assertion': 'valid' };
+  const protectedHeaders = { 'x-goog-iap-jwt-assertion': 'valid', 'x-workspace-editor': '11111111-1111-4111-8111-111111111111' };
   assert.equal((await fetch(`${base}/workspace/bootstrap`)).status, 401);
   const initial = await fetch(`${base}/workspace/bootstrap`, { headers: protectedHeaders });
   assert.equal(initial.status, 200);
@@ -97,5 +97,29 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   assert.equal(write.status, 200);
   const reload = await (await fetch(`${base}/workspace/bootstrap`, { headers: protectedHeaders })).json();
   assert.deepEqual(reload.sharedEdits['daily-lesson-drafts'].value, [{ note: 'example' }]);
+  const otherHeaders = { ...protectedHeaders, 'x-workspace-editor': '22222222-2222-4222-8222-222222222222' };
+  assert.equal((await fetch(`${base}/workspace/bootstrap`, { headers: otherHeaders })).status, 200);
+  const missingEditor = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
+    method: 'PUT', headers: { 'x-goog-iap-jwt-assertion': 'valid', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 1, value: [] }),
+  });
+  assert.equal(missingEditor.status, 423);
+  const blocked = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
+    method: 'PUT', headers: { ...otherHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 1, value: [{ note: 'another editor' }] }),
+  });
+  assert.equal(blocked.status, 423);
+  assert.equal((await fetch(`${base}/workspace/editor/release`, { method: 'POST', headers: otherHeaders })).status, 409);
+  assert.equal((await fetch(`${base}/workspace/editor/release`, { method: 'POST', headers: protectedHeaders })).status, 200);
+  const stale = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
+    method: 'PUT', headers: { ...otherHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 0, value: [] }),
+  });
+  assert.equal(stale.status, 409);
+  const second = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
+    method: 'PUT', headers: { ...otherHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 1, value: [{ note: 'another editor' }] }),
+  });
+  assert.equal(second.status, 200);
   assert.equal(databaseCalls, 0);
 });

@@ -117,6 +117,16 @@ test('rejects duplicate active IDs within a course', () => {
   assert.throws(() => merge(state(), sheets), /duplicate active student IDs/);
 });
 
+test('includes AIRobo as a Robot course without inventing progress', () => {
+  const sheets = data();
+  sheets.Students.push({ 'Student ID': 'D', Name: 'Student D', 'Course type': 'AIRobo', 'Paid Status': 'Paid' });
+  const result = merge(state(), sheets);
+  const student = result.robotStudents.find((item) => item.studentId === 'D');
+  assert.equal(student.studentType, 'Robot');
+  assert.equal(student.program, 'AIRobo');
+  assert.equal(result.robotProgress.some((row) => row.studentId === 'D'), false);
+});
+
 test('merges CodeCombat students and coding lessons without changing their programme', () => {
   const sheets = data();
   sheets.Students[1]['Course type'] = 'CodeCombat';

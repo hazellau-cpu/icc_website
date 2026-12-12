@@ -57,6 +57,16 @@ test('builds a Sheet-backed workspace with libraries, pathway and live progress'
   assert.equal(result.inventory[0]['Total center qty'], '');
 });
 
+test('includes AIRobo students without assigning an unrecorded programme', () => {
+  const source = structuredClone(sheetData);
+  source.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'AIRobo', 'Paid Status': 'Paid' } });
+  const result = buildWorkspace(libraries, {}, source, { demographics: [], robotHistory: [] });
+  const student = result.robotStudents.find((item) => item.studentId === 'C');
+  assert.equal(student.program, 'Not assigned');
+  assert.equal(student.sourceRow['Course type'], 'AIRobo');
+  assert.equal(result.robotProgress.some((row) => row.studentId === 'C'), false);
+});
+
 test('keeps earlier lessons out of a newly changed pathway', () => {
   const changed = { ...path, startedOn: '2026-01-03' };
   const result = buildWorkspace(libraries, { 'student-pathways': { value: [changed], version: 1 } }, sheetData);
