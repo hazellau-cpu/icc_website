@@ -121,6 +121,101 @@ test('duplicate starter robot names are flagged and do not receive ambiguous les
   assert.equal(result.warnings.unmatchedRobots, 1);
 });
 
+test('automatically advances completed Robot and Coding pathways without losing history', async () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push({ 'Programme Name': 'AIKIRO Lv1 additional', 'Programme ID': 'AIK1A', 'Robot name': 'Robot Bird', Sequence: 1, Level: 1 });
+  lib.robots.push({ 'Programme Name': 'AIKIRO Lv2 original', 'Programme ID': 'AIK2', 'Robot name': 'Robot Cat', Sequence: 1, Level: 2 });
+  lib.curriculum = [
+    { 'Program name': 'CS1', Level: 1 }, { 'Program name': 'CS1', Level: 2 },
+    { 'Program name': 'CS2', Level: 1 }, { 'Program name': 'CS3', Level: 1 },
+  ];
+  const data = structuredClone(sheetData);
+  data.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'CodeCombat Lv1', 'Paid Status': 'Paid' } });
+  data.progressLogs[1].rows.push({ values: { 'Student ID': 'C', Date: '2026-01-02', 'Start Time': '10:00', 'Ending Level': 2 } });
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Finished' }] };
+  let edits = {};
+  const store = {
+    async read() { return { libraries: lib, edits: structuredClone(edits) }; },
+    async update(key, value, version) {
+      if ((edits[key]?.version || 0) !== version) throw new WorkspaceConflictError();
+      edits[key] = { value: structuredClone(value), version: version + 1 };
+      return { key, version: version + 1 };
+    },
+  };
+  let clock = new Date('2026-01-03T02:05:00Z');
+  const router = createSheetsWorkspaceRouter({
+    store, readSpreadsheet: async () => data, readStarter: async () => starter,
+    now: () => clock,
+  });
+  assert.equal((await router.bootstrap()).pendingAutoUpgrades, 2);
+  let response;
+  await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+    new URL('/workspace/auto-upgrade', 'http://example.test'), async () => ({}),
+    (_, status, value) => { response = { status, value }; });
+  assert.deepEqual(response, { status: 200, value: { upgraded: 2 } });
+  let workspace = await router.bootstrap();
+  assert.equal(workspace.pendingAutoUpgrades, 0);
+  assert.equal(workspace.robotStudents[0].program, 'AIKIRO Lv1 additional');
+  assert.equal(workspace.robotProgress[0].Status, 'Not started');
+  assert.equal(workspace.codingStudents[0].course, 'CS2');
+  const records = edits['student-pathways'].value;
+  assert.deepEqual(records.find((item) => item.courseType === 'Robot').history[0].completedRobots,
+    [{ robot: 'Robot Dancer', status: 'Done' }]);
+  assert.equal(records.find((item) => item.courseType === 'Coding').history[0].completedLevel, 2);
+  await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+    new URL('/workspace/auto-upgrade', 'http://example.test'), async () => ({}),
+    (_, status, value) => { response = { status, value }; });
+  assert.deepEqual(response, { status: 200, value: { upgraded: 0 } });
+  assert.equal(edits['student-pathways'].version, 1);
+  data.progressLogs[0].rows.push({ values: { 'Student ID': 'A', Date: '2026-01-03', 'Start Time': '10:30', 'Robot Name': 'Robot Bird', 'Progress Status': 'Finished' } });
+  data.progressLogs[1].rows.push({ values: { 'Student ID': 'C', Date: '2026-01-03', 'Start Time': '10:30', 'Ending Level': 1 } });
+  workspace = await router.bootstrap();
+  assert.equal(workspace.robotProgress[0].Status, 'Done');
+  assert.equal(workspace.codingStudents[0].sourceRow["Today's Finished Level"], 1);
+  assert.equal(workspace.pendingAutoUpgrades, 2);
+  clock = new Date('2026-01-03T03:00:00Z');
+  await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+    new URL('/workspace/auto-upgrade', 'http://example.test'), async () => ({}),
+    (_, status, value) => { response = { status, value }; });
+  assert.equal(response.value.upgraded, 2);
+  workspace = await router.bootstrap();
+  assert.equal(workspace.robotStudents[0].program, 'AIKIRO Lv2 original');
+  assert.equal(workspace.codingStudents[0].course, 'CS3');
+  assert.equal(workspace.pendingAutoUpgrades, 0);
+  assert.deepEqual(edits['student-pathways'].value.find((item) => item.courseType === 'Robot').history.map((item) => item.programme),
+    ['AIKIRO Lv1', 'AIKIRO Lv1 additional']);
+});
+
+test('does not upgrade incomplete or ambiguous robot pathways', () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push({ 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Robot Bird' });
+  const { planUpgrades } = require('./pathway-auto-upgrade');
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Unfinished' }] };
+  const source = structuredClone(sheetData);
+  source.progressLogs[0].rows = [];
+  assert.deepEqual(planUpgrades(buildWorkspace(lib, {}, source, starter), lib, []), []);
+  starter.robotHistory.push({ studentId: 'A', programme: 'AIKIRO Lv2', robot: 'Other', status: 'Finished' });
+  assert.deepEqual(planUpgrades(buildWorkspace(lib, {}, source, starter), lib, []), []);
+});
+
+test('does not upgrade to an invalid robot pathway', () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push({ 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': '' });
+  const { planUpgrades } = require('./pathway-auto-upgrade');
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Finished' }] };
+  assert.deepEqual(planUpgrades(buildWorkspace(lib, {}, sheetData, starter), lib, []), []);
+});
+
+test('does not use a different coding programme to complete a pathway', () => {
+  const lib = structuredClone(libraries);
+  lib.curriculum = [{ 'Program name': 'CS1', Level: 2 }, { 'Program name': 'CS2', Level: 1 }];
+  const data = structuredClone(sheetData);
+  data.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'CodeCombat Lv1', 'Paid Status': 'Paid' } });
+  data.progressLogs[1].rows.push({ values: { 'Student ID': 'C', Date: '2026-01-02', 'Course Type': 'CodeMonkey P1', 'Ending Level': 100 } });
+  const { planUpgrades } = require('./pathway-auto-upgrade');
+  assert.deepEqual(planUpgrades(buildWorkspace(lib, {}, data), lib, []), []);
+});
+
 test('persists shared edits, inventory and borrowing returns', async () => {
   const { call, router } = fixture();
   assert.equal((await call('PUT', '/workspace/edits/daily-lesson-drafts', { expected_version: 0, value: [{ note: 'test' }] })).status, 200);

@@ -237,7 +237,11 @@ async function apiRequest(endpoint, method = 'GET', body, timeoutMs = sheetsWork
   if (response.status === 204) return null;
   const contentType = response.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await response.json() : await response.text();
-  if (!response.ok) throw new Error(typeof data === 'string' ? data || `API request failed (${response.status})` : data.detail || data.message || `API request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(typeof data === 'string' ? data || `API request failed (${response.status})` : data.detail || data.message || `API request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 window.apiRequest = apiRequest;
@@ -339,7 +343,7 @@ function pathwayFor(student, courseType = student?.studentType) {
 function pathwayEditorButton(student, courseType) {
   if ((!localWorkspaceAllowed && !sheetsWorkspaceMode) || !student.studentId) return '';
   if (state.starterProgressSource && courseType === 'Robot') {
-    return `<div class="pathway-controls"><small>${text(student.starterProgrammeIssue || 'Programme comes from the starter Sheet.')}</small></div>`;
+    return `<div class="pathway-controls"><small>${text(student.starterProgrammeIssue || (student.autoPromoted ? 'Advanced automatically; saved in the dashboard.' : 'Programme comes from the tracker Sheet.'))}</small></div>`;
   }
   const pathway = pathwayFor(student, courseType);
   const description = sheetsWorkspaceMode ? (pathway ? 'Shared pathway' : 'Pathway not confirmed')
@@ -864,7 +868,7 @@ function programmeRobotProgress(student) {
       Student: student.name, studentId: student.studentId,
     }));
     const lessons = state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student)
-      && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway))
+      && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway, lesson.sourceRow?.['Start Time']))
       .sort((a, b) => `${a.sourceRow?.Date || ''} ${a.sourceRow?.['Start Time'] || ''}`.localeCompare(`${b.sourceRow?.Date || ''} ${b.sourceRow?.['Start Time'] || ''}`));
     for (const lesson of lessons) {
       const source = lesson.sourceRow || {};
@@ -904,6 +908,7 @@ function robotCompletion(student) {
 function nextRobotForStudent(student) {
   const progress = programmeRobotProgress(student).sort((left, right) => Number(left.Sequence || 0) - Number(right.Sequence || 0));
   if (state.starterProgressSource && !progress.length) return 'Not assigned';
+  if (progress.length && progress.every((row) => row.Status === 'Done')) return 'Completed';
   const template = programmeTemplate(student);
   const review = localWorkspaceAllowed ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
   if (window.ICCLocalPathways.reviewedRobotSequence([], pathwayFor(student, 'Robot'), review).length) {
@@ -1429,8 +1434,6 @@ function renderTodaysStudents() {
 
 function renderStudents() {
   const kits = ['AIKIRO', 'ROBOKIT', 'UARO', 'AIRobo'];
-  const unmatchedStarterRows = state.starterRobotHistory.filter((row) =>
-    !state.robotStudents.some((student) => starterProgressMatches(row, student))).length;
   const studentRow = (student, index) => [
     `<button class="student-link" data-profile="${index}" aria-label="View Robot progress for ${escapeHtml(student.name)}"><span class="student-avatar">${text(student.name).charAt(0)}</span><span><strong>${text(student.name)}</strong><small>${text(student.sourceRow?.Tutor || student.tutor || 'Robot student')}</small><small>View progress</small></span></button>`,
     `<span class="programme-chip">${icon('bot')}<span>${text(programmeLabel(studentProgramme(student)))}</span></span>`,
@@ -1447,14 +1450,11 @@ function renderStudents() {
     });
     return `<section class="robot-student-group robot-group-${kit.toLowerCase()}"><div class="section-header compact"><div><span class="eyebrow">ROBOT PROGRAMME</span><h2>${kit} Students</h2></div><span class="group-count">${students.length} students</span></div>${table(['Student', 'Programme', 'Current robot', 'Progress', 'Robot carry status'], students.map(({ student, index }) => studentRow(student, index)), `robot-master-table robot-master-${kit.toLowerCase()}`)}</section>`;
   }).join('');
-  const starterWarning = unmatchedStarterRows
-    ? `<div class="notion-note" role="status">${unmatchedStarterRows} starter tracker records do not match a current Robot student. Check student IDs and active status in the source Sheets.</div>`
-    : '';
   const ambiguousProgrammes = state.robotStudents.filter((student) => student.starterProgrammeIssue).length;
   const programmeWarning = ambiguousProgrammes
     ? `<div class="notion-note" role="status">${ambiguousProgrammes} Robot students appear on multiple starter programme tabs and need review.</div>`
     : '';
-  content.innerHTML = header('Robot Students', 'Tutor control center for every robot student and current kit status.') + `<div class="dashboard-strip"><div><strong>${state.robotStudents.length}</strong><span>Robot students</span></div></div>${starterWarning}${programmeWarning}<div class="robot-student-groups">${sections}</div>`;
+  content.innerHTML = header('Robot Students', 'Tutor control center for every robot student and current kit status.') + `<div class="dashboard-strip"><div><strong>${state.robotStudents.length}</strong><span>Robot students</span></div></div>${programmeWarning}<div class="robot-student-groups">${sections}</div>`;
 }
 
 function renderStudentChecklist() {
@@ -1506,6 +1506,11 @@ function renderStudentProfile() {
   const previousRobotsMarkup = previousRobots.length
     ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">TRACKER HISTORY</span><h2>Other recorded robots</h2></div></div><p>These entries are retained separately because they do not match the current programme list.</p>${table(['Robot', 'Status', 'Tracker sequence', 'Notes'], previousRobots.map((row) => [text(row.robot), text(row.status), text(row.sequence || '—'), text(row.notes || '—')]), 'quick-note-table')}</div>`
     : '';
+  const completedPathways = window.ICCLocalPathways.find(localPathways, 'Robot', student.studentId)?.history
+    .filter((entry) => Array.isArray(entry.completedRobots)) || [];
+  const completedPathwaysMarkup = completedPathways.length
+    ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Completed pathways</h2></div>${table(['Programme', 'Robot', 'Status', 'Advanced on'], completedPathways.flatMap((entry) => entry.completedRobots.map((row) => [text(entry.programme), text(row.robot), text(row.status), text(entry.endedOn)])), 'quick-note-table')}</div>`
+    : '';
   const starterIssues = programmeProgress.filter((row) => row.starterStatusIssue);
   const starterIssuesMarkup = starterIssues.length
     ? `<p class="auth-help" role="status">${starterIssues.map((row) => `${text(row.Robot)}: ${text(row.starterStatusIssue)}`).join('; ')}</p>`
@@ -1534,11 +1539,11 @@ function renderStudentProfile() {
         </div>
       </div>
       <div class="journey-layout">
-        <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
+        <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${student.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
           ${journeySteps.length ? journeySteps.map(({ row, label }, index) => `<div class="journey-step ${label}"><span class="journey-icon">${label === 'completed' ? icon('check') : label === 'current' ? icon('bot') : icon('clock')}</span><div><strong>${text(normalizeRobotName(row.Robot) || 'Robot')}</strong><small>${row.Status === 'Unknown' ? 'Status unknown' : label === 'completed' ? 'Completed' : label === 'current' ? 'Current robot' : 'Upcoming'}</small></div><button class="status-button" data-progress="${index}" ${row.conflict ? 'disabled title="Multiple saved records need review"' : localLiveSheetsEnabled || liveSheetsMode || pathwayFor(student, 'Robot')?.startedOn || row.reviewedProgress ? 'disabled title="Progress is read-only"' : ''}>${text(row.Status || 'Not started')}</button></div>`).join('') : '<div class="empty-state">No robot learning path is available yet.</div>'}
         </div></div>
       </div>
-      ${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
+      ${completedPathwaysMarkup}${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
       ${localLiveSheetsReady ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">GOOGLE SHEET · READ ONLY</span><h2>Robot lesson history</h2></div></div>${liveLessons.length ? table(['Date', 'Tutor', 'Robot', 'Status', 'Comment', 'Remarks'], liveLessons.map((lesson) => [text(lesson.sourceRow.Date), text(lesson.Tutor), text(lesson.sourceRow['Robot Name']), text(lesson.sourceRow['Progress Status']), text(lesson.sourceRow.Comment), text(lesson.Remarks)]), 'quick-note-table') : '<div class="empty-state">No live Robot lessons for this student.</div>'}</div>` : ''}
       <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">END-OF-DAY NOTES</span><h2>Quick Note History</h2></div></div>${quickNoteHistory.length ? table(['Date', 'Tutor', 'Note'], quickNoteHistory.map((record) => [text(record.date), text(record.tutor || 'Not recorded'), text(record.quickNotes || '—')]), 'quick-note-table') : '<div class="empty-state">No finalized quick notes for this student yet.</div>'}</div>
     </div>`;
@@ -1633,7 +1638,7 @@ function codingLessonHistory(student) {
     const lower = Math.min(startLevel ?? endLevel ?? 0, endLevel ?? startLevel ?? 0);
     const upper = Math.max(startLevel ?? endLevel ?? 0, endLevel ?? startLevel ?? 0);
     const date = lessonDateKey(source['Lesson Date'] || source.Date || lesson['Lesson Date'] || lesson['Lesson time']);
-    const appliesToPathway = !pathway?.startedOn || window.ICCLocalPathways.afterPathwayChange(date, pathway);
+    const appliesToPathway = !pathway?.startedOn || window.ICCLocalPathways.afterPathwayChange(date, pathway, source['Start Time']);
     const topics = lower && appliesToPathway ? [...new Set(curriculum.filter((row) => Number(row.Level) >= lower && Number(row.Level) <= upper).map((row) => String(row.Topic || '').trim()).filter(Boolean))] : [];
     return {
       date, startLevel, endLevel, topics,
@@ -1659,7 +1664,7 @@ function buildCodingDashboard(student, lessons) {
     .filter((value) => Number.isFinite(value));
   const sourceFinishedLevel = numericLevel(student.sourceRow?.["Today's Finished Level"] ?? student.sourceRow?.['Ending Level'] ?? student.finishedLevel);
   const newPathwayLevels = pathway?.startedOn ? state.codingLessons
-    .filter((lesson) => studentRecordMatches(lesson, student) && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway))
+    .filter((lesson) => studentRecordMatches(lesson, student) && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway, lesson.sourceRow?.['Start Time']))
     .map((lesson) => numericLevel(lesson.sourceRow?.["Today's Finished Level"]))
     .filter((value) => Number.isFinite(value) && value >= minimumLevel && value <= maxLevel) : [];
   const finishedLevel = pathway?.startedOn
@@ -1784,7 +1789,7 @@ function renderCodingProfile(student) {
           </div>
         </div>
       </div>
-      ${pathwayFor(student, 'Coding')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this programme. Earlier lessons remain in history.</p>' : ''}
+      ${pathwayFor(student, 'Coding')?.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : pathwayFor(student, 'Coding')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this programme. Earlier lessons remain in history.</p>' : ''}
       ${dashboard.curriculumUnavailable ? '<div class="empty-state">Select the student’s CodeCombat level using Update pathway to show the matching CS curriculum.</div>' : roadmapMarkup}
       ${dashboard.curriculumUnavailable ? '' : `<div class="context-card">
             <div class="section-header compact">
@@ -2321,11 +2326,40 @@ if (!localWorkspaceAllowed && iapAuthEnabled && !getApiBaseUrl()) {
   content.innerHTML = header('Workspace unavailable', 'The same-origin /api route is not configured for this IAP deployment.');
 }
 workspaceData.then(async (value) => {
+  let autoUpgradeError = '';
+  if (!sheetsReadOnlyPreview && value.storageMode === 'sheets' && value.pendingAutoUpgrades > 0) {
+    sheetsWorkspaceMode = true;
+    let upgraded = false;
+    let releaseEditor = false;
+    try {
+      await apiRequest('/workspace/auto-upgrade', 'POST', undefined, 70000);
+      upgraded = true;
+      releaseEditor = true;
+    } catch (error) {
+      console.error('Unable to automatically upgrade pathways:', error);
+      autoUpgradeError = `Automatic pathway upgrades could not be saved: ${error.message}. Refresh to retry.`;
+      releaseEditor = error.status !== 423;
+    } finally {
+      if (releaseEditor && workspaceEditorUsed) {
+        try {
+          await apiRequest('/workspace/editor/release', 'POST', undefined, 70000);
+          workspaceEditorUsed = false;
+        } catch (error) {
+          console.error('Unable to release automatic upgrade editor access:', error);
+          autoUpgradeError = 'Automatic upgrade editor access could not be released; it will expire after five minutes.';
+        }
+      } else {
+        workspaceEditorUsed = false;
+      }
+    }
+    if (upgraded) value = await apiRequest('/workspace/bootstrap', 'GET', undefined, 70000);
+  }
   const { sharedEdits: savedEdits = {}, ...workspace } = value;
   sheetsWorkspaceMode = !localWorkspaceAllowed && workspace.storageMode === 'sheets';
   window.__ICC_SHEETS_WORKSPACE__ = sheetsWorkspaceMode;
   updateAuthButton();
   sharedEdits = savedEdits;
+  if (autoUpgradeError) setSaveStatus(autoUpgradeError, true);
   for (const [key, edit] of Object.entries(sharedEdits)) sharedEditVersions[key] = edit.version;
   if (sheetsWorkspaceMode) {
     localPathways = window.ICCLocalPathways.read({ getItem: () => JSON.stringify(load('student-pathways', [])) });

@@ -149,8 +149,14 @@
       !record || !types.has(record.courseType) || typeof record.studentId !== 'string' || !record.studentId.trim()
       || typeof record.programme !== 'string' || !record.programme.trim()
       || (record.startedOn !== null && !isDate(record.startedOn))
+      || (record.autoPromoted !== undefined && typeof record.autoPromoted !== 'boolean')
+      || (record.startedAfter !== undefined && (!record.startedOn || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(record.startedAfter)))
+      || (record.autoPromoted && (!record.startedOn || !record.startedAfter))
       || !Array.isArray(record.history)
-      || record.history.some((entry) => !entry || typeof entry.programme !== 'string' || !entry.programme.trim() || !isDate(entry.endedOn)))) {
+      || record.history.some((entry) => !entry || typeof entry.programme !== 'string' || !entry.programme.trim() || !isDate(entry.endedOn)
+        || (entry.completedRobots !== undefined && (!Array.isArray(entry.completedRobots)
+          || entry.completedRobots.some((row) => !row || typeof row.robot !== 'string' || !row.robot.trim() || row.status !== 'Done')))
+        || (entry.completedLevel !== undefined && (!Number.isFinite(entry.completedLevel) || entry.completedLevel <= 0))))) {
       throw new Error('Saved pathway data is invalid.');
     }
     const identities = records.map((record) => `${record.courseType}:${identity(record.studentId)}`);
@@ -182,8 +188,10 @@
     return [...records.filter((item) => item !== current), record];
   }
 
-  function afterPathwayChange(date, pathway) {
-    return Boolean(pathway?.startedOn && isDate(date) && date > pathway.startedOn);
+  function afterPathwayChange(date, pathway, time = '') {
+    if (!pathway?.startedOn || !isDate(date)) return false;
+    if (date !== pathway.startedOn) return date > pathway.startedOn;
+    return Boolean(pathway.startedAfter && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) && time > pathway.startedAfter);
   }
 
   function write(storage, records) {

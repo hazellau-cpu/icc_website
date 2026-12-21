@@ -35,6 +35,15 @@ test('confirming the current programme does not reset progress', () => {
   assert.equal(records[0].history.length, 1);
 });
 
+test('automatic upgrades distinguish lessons on the same day when their time is known', () => {
+  const pathway = { startedOn: '2026-01-03', startedAfter: '10:05' };
+  assert.equal(pathways.afterPathwayChange('2026-01-03', pathway, '10:04'), false);
+  assert.equal(pathways.afterPathwayChange('2026-01-03', pathway, '10:05'), false);
+  assert.equal(pathways.afterPathwayChange('2026-01-03', pathway, '10:06'), true);
+  assert.equal(pathways.afterPathwayChange('2026-01-03', pathway, ''), false);
+  assert.equal(pathways.afterPathwayChange('2026-01-04', pathway, ''), true);
+});
+
 test('invalid saved data and invalid updates fail instead of overwriting records', () => {
   assert.throws(() => pathways.read(storage('{')), SyntaxError);
   assert.throws(() => pathways.read(storage(JSON.stringify([{ courseType: 'Robot' }]))), /invalid/);

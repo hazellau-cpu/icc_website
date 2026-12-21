@@ -464,7 +464,8 @@ const server = http.createServer(async (request, response) => {
         const mutatingWorkspaceRequest = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
           && (url.pathname.startsWith('/workspace/edits/') || url.pathname === '/centre-inventory'
             || url.pathname.startsWith('/centre-inventory/') || url.pathname === '/borrowings'
-            || url.pathname.startsWith('/borrowings/') || url.pathname === '/robot-progress/accept');
+            || url.pathname.startsWith('/borrowings/') || url.pathname === '/robot-progress/accept'
+            || url.pathname === '/workspace/auto-upgrade');
         if (mutatingWorkspaceRequest) {
           finishEdit = workspaceEditorLease.begin(request.authenticatedUser.email, request.headers['x-workspace-editor']);
           if (!finishEdit) return send(response, 423, { detail: 'Another session is editing, or the editor session is invalid. Try again after five minutes of inactivity.' });

@@ -3,6 +3,7 @@ const { merge: mergeLiveSheets } = require('../local-live-sheets');
 const pathways = require('../local-pathways');
 const { sheetsForWorkspace } = require('./google-sheets');
 const { STATE_KEYS, WorkspaceConflictError } = require('./sheets-workspace-store');
+const { planUpgrades, applyUpgrades } = require('./pathway-auto-upgrade');
 
 const normalize = (value) => String(value || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 const studentId = (value) => String(value || '').trim().toUpperCase();
@@ -29,13 +30,13 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   for (const [type, key] of [['Robot', 'robotStudents'], ['Coding', 'codingStudents'], ['Math', 'mathStudents']]) {
     roster[key] = roster[key].map((student) => {
       const pathway = pathways.find(validatedPathways, type, student.studentId);
-      if (type === 'Robot' && starter) {
+      if (type === 'Robot' && starter && !pathway?.autoPromoted) {
         const records = starter.robotHistory.filter((row) => studentId(row.studentId) === studentId(student.studentId));
         const programmes = [...new Set(records.map((row) => row.programme))];
         return { ...student, program: programmes.length === 1 ? programmes[0] : 'Not assigned',
           starterProgrammeIssue: programmes.length > 1 ? 'Multiple starter programme tabs; review the starter Sheet.' : '' };
       }
-      return pathway ? { ...student, ...(type === 'Robot' ? { program: pathway.programme } : { course: pathway.programme }) } : student;
+      return pathway ? { ...student, ...(type === 'Robot' ? { program: pathway.programme, autoPromoted: Boolean(pathway.autoPromoted) } : { course: pathway.programme }) } : student;
     });
   }
   const inventory = inventoryFor(libraries, edits);
@@ -44,9 +45,10 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   for (const student of roster.robotStudents) {
     const programme = student.program;
     const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
-    const starterRows = starter ? starter.robotHistory.filter((row) => studentId(row.studentId) === studentId(student.studentId)
+    const usesStarter = Boolean(starter && !pathway?.autoPromoted);
+    const starterRows = usesStarter ? starter.robotHistory.filter((row) => studentId(row.studentId) === studentId(student.studentId)
       && normalize(row.programme) === normalize(programme)) : [];
-    const template = starter
+    const template = usesStarter
       ? starterRows.map((row, index) => ({
         'Robot name': row.robot, Sequence: index + 1,
         Level: programme.match(/\bLv(\d+)/i)?.[1] || '', status: row.status,
@@ -57,15 +59,15 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
       const starterStatus = /^(finished|done|completed)$/.test(status) ? 'Done'
         : /^(in progress|ongoing)$/.test(status) ? 'In progress'
           : /^(unfinished|not started)$/.test(status) ? 'Not started' : 'Unknown';
-      const duplicate = starter && template.filter((item) =>
+      const duplicate = usesStarter && template.filter((item) =>
         pathways.robotNameKey(item['Robot name'], programme) === pathways.robotNameKey(row['Robot name'], programme)).length > 1;
       const starterIssues = [
-        ...(starter && starterStatus === 'Unknown' ? [`Unrecognized starter status: ${row.status}`] : []),
+        ...(usesStarter && starterStatus === 'Unknown' ? [`Unrecognized starter status: ${row.status}`] : []),
         ...(duplicate ? ['Multiple starter robots have matching names; lesson updates require review'] : []),
       ];
       robotProgress.push({
         studentId: student.studentId, Student: student.name, Robot: row['Robot name'],
-        Sequence: row.Sequence, Level: row.Level, Status: starter ? starterStatus : pathway?.startedOn ? 'Not started' : 'Unknown',
+        Sequence: row.Sequence, Level: row.Level, Status: usesStarter ? starterStatus : pathway?.startedOn ? 'Not started' : 'Unknown',
         ...(starterIssues.length ? { starterStatusIssue: starterIssues.join('; ') } : {}),
         sourceRow: { 'Student ID': student.studentId, 'Programme ID': row['Programme ID'] },
       });
@@ -90,9 +92,16 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   const live = mergeLiveSheets(base, sheets, {
     includeRobotProgressUpdate: (student, row) => {
       const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
-      return starter || !pathway?.startedOn || pathways.afterPathwayChange(row.Date, pathway);
+      return (starter && !pathway?.autoPromoted) || !pathway?.startedOn
+        || pathways.afterPathwayChange(row.Date, pathway, row['Start Time']);
     },
   });
+  for (const [type, key] of [['Coding', 'codingStudents'], ['Math', 'mathStudents']]) {
+    live[key] = live[key].map((student) => {
+      const pathway = pathways.find(validatedPathways, type, student.studentId);
+      return pathway ? { ...student, course: pathway.programme } : student;
+    });
+  }
   const acceptedReviews = arrayValue(edits, 'robot-progress-reviews');
   if (acceptedReviews.some((review) => !review || typeof review.studentId !== 'string' || typeof review.programme !== 'string'
     || typeof review.robot !== 'string' || !['Done', 'In progress'].includes(review.status)
@@ -100,8 +109,9 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
     throw new Error('Saved robot progress reviews are invalid');
   }
   const currentReviews = [];
-  for (const student of starter ? [] : live.robotStudents) {
+  for (const student of live.robotStudents) {
     const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
+    if (starter && !pathway?.autoPromoted) continue;
     const latest = new Map();
     for (const review of acceptedReviews.filter((item) => studentId(item.studentId) === studentId(student.studentId)
       && normalize(item.programme) === normalize(student.program)
@@ -141,10 +151,17 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   };
 }
 
-function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = null, applyDemographics = async (workspace) => workspace }) {
-  async function bootstrap() {
+function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = null, applyDemographics = async (workspace) => workspace, now = () => new Date() }) {
+  async function readWorkspace() {
     const [{ libraries, edits }, sheets, starter] = await Promise.all([store.read(), readSpreadsheet(), readStarter ? readStarter() : null]);
-    return applyDemographics(buildWorkspace(libraries, edits, sheets, starter), starter);
+    const workspace = await applyDemographics(buildWorkspace(libraries, edits, sheets, starter), starter);
+    const records = pathways.read({ getItem: () => JSON.stringify(arrayValue(edits, 'student-pathways')) });
+    const upgrades = planUpgrades(workspace, libraries, records, now());
+    return { workspace, edits, records, upgrades };
+  }
+  async function bootstrap() {
+    const { workspace, upgrades } = await readWorkspace();
+    return { ...workspace, pendingAutoUpgrades: upgrades.length };
   }
   async function updateCollection(key, change, actor) {
     const { edits, libraries } = await store.read();
@@ -189,6 +206,15 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
     const actor = request.authenticatedUser.email;
     if (method === 'GET' && path === '/workspace/bootstrap') {
       send(response, 200, await bootstrap());
+      return true;
+    }
+    if (method === 'POST' && path === '/workspace/auto-upgrade') {
+      const { edits, records, upgrades } = await readWorkspace();
+      if (upgrades.length) {
+        await store.update('student-pathways', applyUpgrades(records, upgrades),
+          edits['student-pathways']?.version || 0, actor);
+      }
+      send(response, 200, { upgraded: upgrades.length });
       return true;
     }
     const edit = path.match(/^\/workspace\/edits\/([a-z0-9-]+)$/);
