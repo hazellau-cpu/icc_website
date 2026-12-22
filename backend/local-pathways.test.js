@@ -63,6 +63,7 @@ test('carries earlier robot lessons forward only when prior pathways cannot clai
   }
   assert.equal(pathways.historicalRobotLessonMatches({ ...row, Date: '2026-02-30' }, pathway, robots), false);
   assert.equal(pathways.historicalRobotLessonMatches(row, { ...pathway, autoPromoted: false }, robots), false);
+  assert.equal(pathways.historicalRobotLessonMatches(row, { ...pathway, autoPromoted: false, trackerOverride: true }, robots), true);
   assert.equal(pathways.historicalRobotLessonMatches(row, pathway, [...robots, { ...robots[2], 'Robot name': 'Robot Hand' }]), false);
   const unknownHistory = { ...pathway, history: [{ programme: 'Missing programme', endedOn: '2026-01-03' }] };
   assert.equal(pathways.historicalRobotLessonMatches(row, unknownHistory, robots), false);
@@ -104,6 +105,8 @@ test('invalid saved data and invalid updates fail instead of overwriting records
   assert.throws(() => pathways.read(storage(JSON.stringify([{ courseType: 'Robot' }]))), /invalid/);
   assert.throws(() => pathways.update([], { courseType: 'Coding', studentId: '1', programme: 'CS1', date: '2026-02-30' }), /required/);
   assert.throws(() => pathways.update([], { courseType: 'Coding', studentId: '', programme: 'CS1', date: '2026-11-13' }), /required/);
+  assert.throws(() => pathways.read(storage(JSON.stringify([{ courseType: 'Coding', studentId: '1',
+    programme: 'CS1', startedOn: null, history: [], trackerOverride: true }]))), /invalid/);
 });
 
 test('maps explicitly specified CodeCombat levels to matching CS curricula without guessing', () => {

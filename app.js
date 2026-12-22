@@ -335,7 +335,7 @@ if (localWorkspaceAllowed) {
 }
 function pathwayFor(student, courseType = student?.studentType) {
   if ((!localWorkspaceAllowed && !sheetsWorkspaceMode) || !student || !courseType || !student.studentId) return null;
-  if (state.starterProgressSource && courseType === 'Robot') return null;
+  if (state.starterProgressSource && courseType === 'Robot' && !student.autoPromoted && !student.trackerOverride) return null;
   const saved = window.ICCLocalPathways.find(localPathways, courseType, student.studentId);
   const review = localWorkspaceAllowed && courseType === 'Robot' ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
   return window.ICCLocalPathways.reviewedRobotPathway(saved, review);
@@ -343,7 +343,9 @@ function pathwayFor(student, courseType = student?.studentType) {
 function pathwayEditorButton(student, courseType) {
   if ((!localWorkspaceAllowed && !sheetsWorkspaceMode) || !student.studentId) return '';
   if (state.starterProgressSource && courseType === 'Robot') {
-    return `<div class="pathway-controls"><small>${text(student.starterProgrammeIssue || (student.autoPromoted ? 'Advanced automatically; saved in the dashboard.' : 'Programme comes from the tracker Sheet.'))}</small></div>`;
+    const description = student.starterProgrammeIssue || (student.trackerOverride ? 'Confirmed in the shared dashboard.'
+      : student.autoPromoted ? 'Advanced automatically; saved in the dashboard.' : 'Programme comes from the tracker Sheet.');
+    return `<div class="pathway-controls"><button type="button" class="mini-button" id="editPathway">Update pathway</button><small>${text(description)}</small></div>`;
   }
   const pathway = pathwayFor(student, courseType);
   const description = sheetsWorkspaceMode ? (pathway ? 'Shared pathway' : 'Pathway not confirmed')
@@ -357,7 +359,9 @@ function openPathwayEditor(student, courseType, renderProfile) {
   }
   const current = pathwayFor(student, courseType);
   const currentProgramme = studentProgramme(student);
-  const options = courseType === 'Robot' ? programmeVariants() : ['CS1', 'CS2', 'CS3', 'CS4', 'CS5', 'CodeMonkey P1', 'CodeMonkey P2'];
+  const kit = String(student.jamesData?.['Course type'] || '').trim().match(/^(AIKIRO|ROBOKIT|UARO|AIROBO)\b/i)?.[1]?.toUpperCase();
+  const options = courseType === 'Robot' ? programmeVariants().filter((option) => !kit || option.toUpperCase().startsWith(`${kit} `))
+    : ['CS1', 'CS2', 'CS3', 'CS4', 'CS5', 'CodeMonkey P1', 'CodeMonkey P2'];
   const normalise = (value) => String(value).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const comparableProgramme = courseType === 'Coding' ? window.ICCLocalPathways.codingCurriculumProgramme(currentProgramme) : currentProgramme;
   const selected = options.find((option) => normalise(option) === normalise(comparableProgramme));
@@ -367,7 +371,9 @@ function openPathwayEditor(student, courseType, renderProfile) {
   const history = current?.history || [];
   document.querySelector('#modalTitle').textContent = 'Update student pathway';
   const storageDescription = sheetsWorkspaceMode ? 'Saved to the shared dashboard Sheet; the source Sheet is not changed.' : 'Saved only in this browser; the Google Sheet is not changed.';
-  const lessonDescription = sheetsWorkspaceMode
+  const lessonDescription = sheetsWorkspaceMode && state.starterProgressSource && courseType === 'Robot'
+    ? 'Confirming a pathway overrides the tracker in the dashboard. Earlier lessons are matched only when they clearly belong to this pathway.'
+    : sheetsWorkspaceMode
     ? 'For an initial selection, matching earlier Sheet lessons are treated as part of this pathway. Changing a recorded programme starts a new path; lessons on the change date or earlier remain in history.'
     : 'A new Robot or Coding programme starts at its first level. Lessons on the change date or earlier stay in history; later lessons are assumed to belong to the new path.';
   document.querySelector('#recordForm').innerHTML = `<p class="auth-help">${storageDescription} ${lessonDescription}</p><label>${courseType === 'Math' ? 'Math programme or level' : 'Programme'}${control}</label>${history.length ? `<p class="auth-help">Previous pathways: ${history.map((entry) => `${text(entry.programme)} (until ${text(entry.endedOn)})`).join(', ')}</p>` : ''}<div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save pathway</button>`;
@@ -380,6 +386,13 @@ function openPathwayEditor(student, courseType, renderProfile) {
     const programme = String(new FormData(event.target).get('programme') || '').trim();
     try {
       if (courseType !== 'Math' && !options.includes(programme)) throw new Error('Choose a listed programme.');
+      if (sheetsWorkspaceMode && state.starterProgressSource && courseType === 'Robot') {
+        await apiRequest('/workspace/robot-pathway', 'POST', {
+          studentId: student.studentId, programme, expected_version: sharedEditVersions['student-pathways'] || 0,
+        });
+        window.location.reload();
+        return;
+      }
       const records = window.ICCLocalPathways.update(localPathways, {
         courseType, studentId: student.studentId, programme,
         previousProgramme: currentProgramme === '—' || (sheetsWorkspaceMode && !current && !selected) ? '' : currentProgramme,
@@ -938,6 +951,8 @@ function renderSystemStatus() {
     detailsTable('Students not in local roster', ['Student', 'Student ID', 'Course'], details.students.map((row) => [row.name, row.studentId, row.course])),
     detailsTable('Unmatched lessons', ['Date', 'Student', 'Student ID', 'Course', 'Robot', 'Status', 'Reason'], details.lessons.map((row) => [row.date, row.name, row.studentId, row.course, row.robot, row.status, row.reason])),
     detailsTable('Unmatched robot updates', ['Date', 'Student', 'Student ID', 'Robot', 'Status', 'Reason'], details.robots.map((row) => [row.date, row.name, row.studentId, row.robot, row.status, row.reason])),
+    detailsTable('Lessons for inactive students', ['Date', 'Student', 'Student ID', 'Course', 'Robot', 'Status'], (details.archivedLessons || []).map((row) => [row.date, row.name, row.studentId, row.course, row.robot, row.status])),
+    detailsTable('Next-pathway robot lessons', ['Date', 'Student', 'Student ID', 'Robot', 'Status', 'Next pathway'], (details.futureRobots || []).map((row) => [row.date, row.name, row.studentId, row.robot, row.status, row.programme])),
   ].join('') : ''}` : '';
   const sessionStatus = iapAuthEnabled ? 'Access controlled by Google IAP' : getAccessToken() ? 'Signed in for this browser session' : 'Not signed in';
   content.innerHTML = header('System Status', 'Verify the frontend, service layer, Cloud Run API, and workspace storage.') + `<div class="status-dashboard"><div class="status-panel"><div class="section-header compact"><div><span class="eyebrow">CLOUD ARCHITECTURE</span><h2>Connection checks</h2></div><button class="primary-button" data-action="check-system-status">Run checks</button></div><div id="systemStatusRows"><div class="service-status loading"><span></span><strong>Loading</strong><span>Run checks to verify backend services.</span></div></div></div><div class="status-panel developer-panel"><div class="section-header compact"><div><span class="eyebrow">WORKSPACE CONFIGURATION</span><h2>API access</h2></div></div><p class="settings-value">Backend: <strong>${getApiBaseUrl() ? escapeHtml(getApiBaseUrl()) : 'Not configured'}</strong></p><p class="settings-value">Session: <strong>${sessionStatus}</strong></p></div></div>${sheetsPanel ? `<div class="sheet-status-details">${sheetsPanel}</div>` : ''}`;

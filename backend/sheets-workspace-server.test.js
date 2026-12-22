@@ -100,6 +100,10 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   const otherHeaders = { ...protectedHeaders, 'x-workspace-editor': '22222222-2222-4222-8222-222222222222' };
   assert.equal((await fetch(`${base}/workspace/bootstrap`, { headers: otherHeaders })).status, 200);
   assert.equal((await fetch(`${base}/workspace/auto-upgrade`, { method: 'POST', headers: otherHeaders })).status, 423);
+  assert.equal((await fetch(`${base}/workspace/robot-pathway`, {
+    method: 'POST', headers: { ...otherHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ studentId: 'A', programme: 'AIKIRO Lv1', expected_version: configured ? 1 : 0 }),
+  })).status, 423);
   assert.equal((await fetch(`${base}/workspace/auto-upgrade`, { method: 'POST', headers: { 'x-goog-iap-jwt-assertion': 'valid' } })).status, 423);
   const missingEditor = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
     method: 'PUT', headers: { 'x-goog-iap-jwt-assertion': 'valid', 'Content-Type': 'application/json' },

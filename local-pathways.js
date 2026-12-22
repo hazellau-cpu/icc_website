@@ -19,7 +19,9 @@
     if (name.startsWith('robot') && name.length > 5) name = name.slice(5);
     if (name !== 'robot' && name.endsWith('bot') && name.length > 3) name = name.slice(0, -3);
     if (/^robokit\s*lv\s*3\b/i.test(String(programme || '').trim()) && ['gun', 'canno'].includes(name)) return 'gun';
+    if (/^robokit\s*lv\s*4\b/i.test(String(programme || '').trim()) && ['dice', 'dive'].includes(name)) return 'dice';
     if (normaliseProgramme(programme) === 'aikiro lv1 additional' && ['fighter', 'wrestler'].includes(name)) return 'wrestler';
+    if (/^aikiro lv\s*4(?: original)?$/.test(normaliseProgramme(programme)) && name === 'dinasour') return 'dinosaur';
     return name;
   }
 
@@ -192,6 +194,7 @@
       || typeof record.programme !== 'string' || !record.programme.trim()
       || (record.startedOn !== null && !isDate(record.startedOn))
       || (record.autoPromoted !== undefined && typeof record.autoPromoted !== 'boolean')
+      || (record.trackerOverride !== undefined && (record.courseType !== 'Robot' || typeof record.trackerOverride !== 'boolean'))
       || (record.startedAfter !== undefined && (!record.startedOn || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(record.startedAfter)))
       || (record.autoPromoted && (!record.startedOn || !record.startedAfter))
       || !Array.isArray(record.history)
@@ -237,7 +240,7 @@
   }
 
   function beforeAutomaticChange(date, pathway, time = '') {
-    if (!pathway?.autoPromoted || !isDate(date) || !isDate(pathway.startedOn)) return false;
+    if ((!pathway?.autoPromoted && !pathway?.trackerOverride) || !isDate(date) || !isDate(pathway.startedOn)) return false;
     if (date !== pathway.startedOn) return date < pathway.startedOn;
     return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
       && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(pathway.startedAfter) && time < pathway.startedAfter;

@@ -117,12 +117,96 @@ test('a later robot in the next pathway completes the current pathway and carrie
   const { planUpgrades, applyUpgrades } = require('./pathway-auto-upgrade');
   const before = buildWorkspace(lib, {}, source, starter);
   assert.equal(before.robotProgress[0].Status, 'Done');
+  assert.equal(before.warnings.unmatchedRobots, 0);
+  assert.equal(before.warningDetails.futureRobots[0].programme, 'AIKIRO Lv1 additional');
+  assert.equal(before.warningDetails.futureRobots[0].robot, 'Robot Bird');
   const upgrades = planUpgrades(before, lib, [], new Date('2026-01-03T02:05:00Z'));
   assert.equal(upgrades.length, 1);
   const records = applyUpgrades([], upgrades);
   const after = buildWorkspace(lib, { 'student-pathways': { value: records, version: 1 } }, source, starter);
   assert.equal(after.robotStudents[0].program, 'AIKIRO Lv1 additional');
   assert.equal(after.robotProgress[0].Status, 'In progress');
+});
+
+test('keeps unknown, ambiguous, and different-kit robots as warnings', () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push(
+    { 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Robot Bird' },
+    { 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Bird Bot' },
+  );
+  const source = structuredClone(sheetData);
+  source.progressLogs[0].rows = [
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Course Type': 'AIKIRO', 'Robot Name': 'Robot Bird', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-03', 'Course Type': 'ROBOKIT', 'Robot Name': 'Robot Bird', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-04', 'Course Type': 'AIKIRO', 'Robot Name': 'Unknown', 'Progress Status': 'Finished' } },
+  ];
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Unfinished' }] };
+  let result = buildWorkspace(lib, {}, source, starter);
+  assert.equal(result.warnings.unmatchedRobots, 3);
+  assert.equal(result.warningDetails.futureRobots.length, 0);
+  lib.robots.pop();
+  result = buildWorkspace(lib, {}, source, starter);
+  assert.equal(result.warnings.unmatchedRobots, 2);
+  assert.equal(result.warningDetails.futureRobots.length, 1);
+});
+
+test('confirms shared Robot pathways and carries forward only identifiable lessons', async () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push(
+    { 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Robot Bird' },
+    { 'Programme Name': 'ROBOKIT Lv1', 'Robot name': 'RabbitBot' },
+    { 'Programme Name': 'ROBOKIT Lv3', 'Robot name': 'TornadoBot' },
+  );
+  const data = structuredClone(sheetData);
+  data.students.push(
+    { values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'ROBOKIT', 'Paid Status': 'Paid' } },
+    { values: { 'Student ID': 'D', Name: 'Student D', 'Course type': 'ROBOKIT', 'Paid Status': 'Paid' } },
+  );
+  data.progressLogs[0].rows.push(
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Robot Name': 'Robot Bird', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'C', Date: '2026-01-02', 'Robot Name': 'TornadoBot', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'D', Date: '2026-01-02', 'Robot Name': 'Rabbit Bot', 'Progress Status': 'Finished' } },
+  );
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Unfinished' }] };
+  let edits = {};
+  const store = {
+    async read() { return { libraries: lib, edits: structuredClone(edits) }; },
+    async update(key, value, version) {
+      if ((edits[key]?.version || 0) !== version) throw new WorkspaceConflictError();
+      edits[key] = { value: structuredClone(value), version: version + 1 };
+      return { key, version: version + 1 };
+    },
+  };
+  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => data, readStarter: async () => starter,
+    now: () => new Date('2026-01-03T02:05:00Z') });
+  async function confirm(studentId, programme, version) {
+    let response;
+    await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+      new URL('/workspace/robot-pathway', 'http://example.test'),
+      async () => ({ studentId, programme, expected_version: version }),
+      (_, status, value) => { response = { status, value }; });
+    return response;
+  }
+  await assert.rejects(confirm('A', 'ROBOKIT Lv1', 0), /does not match/);
+  await assert.rejects(confirm('missing', 'ROBOKIT Lv1', 0), /active Robot student/);
+  assert.equal((await confirm('A', 'AIKIRO Lv1', 0)).value.version, 0);
+  assert.equal((await router.bootstrap()).robotProgress.find((row) => row.studentId === 'A').Status, 'Done');
+  assert.equal((await confirm('A', 'AIKIRO Lv1 additional', 0)).value.version, 1);
+  await assert.rejects(confirm('C', 'ROBOKIT Lv3', 0), WorkspaceConflictError);
+  assert.equal((await confirm('C', 'ROBOKIT Lv3', 1)).value.version, 2);
+  assert.equal((await confirm('D', 'ROBOKIT Lv1', 2)).value.version, 3);
+  const result = await router.bootstrap();
+  for (const [id, programme, robot] of [
+    ['A', 'AIKIRO Lv1 additional', 'Robot Bird'], ['C', 'ROBOKIT Lv3', 'TornadoBot'], ['D', 'ROBOKIT Lv1', 'RabbitBot'],
+  ]) {
+    assert.equal(result.robotStudents.find((student) => student.studentId === id).program, programme);
+    assert.equal(result.robotProgress.find((row) => row.studentId === id && row.Robot === robot).Status, 'Done');
+  }
+  const record = edits['student-pathways'].value.find((row) => row.studentId === 'A');
+  assert.equal(record.trackerOverride, true);
+  assert.deepEqual(record.history, [{ programme: 'AIKIRO Lv1', endedOn: '2026-01-03' }]);
+  assert.equal(record.startedAfter, '10:05');
+  assert.equal((await confirm('A', 'AIKIRO Lv1 additional', 3)).value.version, 3);
 });
 
 test('automatic coding advancement uses identifiable earlier lessons but not generic course labels', () => {

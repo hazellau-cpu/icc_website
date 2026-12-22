@@ -62,7 +62,7 @@
     });
   }
 
-  function merge(state, sheets, { includeRobotProgressUpdate = () => true, robotProgrammeForStudent = (student) => student.program, lessonDate = (row) => row.Date, reviewMatchesCurrentRobot = () => false } = {}) {
+  function merge(state, sheets, { includeRobotProgressUpdate = () => true, robotProgrammeForStudent = (student) => student.program, lessonDate = (row) => row.Date, reviewMatchesCurrentRobot = () => false, nextProgrammeForRobot = () => '' } = {}) {
     const lists = { Robot: 'robotStudents', Coding: 'codingStudents', Math: 'mathStudents' };
     const existing = Object.fromEntries(Object.entries(lists).map(([type, key]) => [type, state[key]]));
     const students = { Robot: [], Coding: [], Math: [] };
@@ -86,7 +86,11 @@
       if (name) robotNameCounts.set(name, (robotNameCounts.get(name) || 0) + 1);
     }
     let unmatchedStudents = 0;
-    const warningDetails = { students: [], lessons: [], robots: [] };
+    const warningDetails = { students: [], lessons: [], robots: [], archivedLessons: [], futureRobots: [] };
+    const inactiveStudents = new Set(sheets.Students.filter((row) =>
+      String(row['Paid Status'] ?? '').trim().toLowerCase() === 'inactive'
+      && id(row['Student ID']) && courseType(row['Course type']))
+      .map((row) => `${courseType(row['Course type'])}:${id(row['Student ID'])}`));
     for (const row of sheets.Students) {
       const inactive = String(row['Paid Status'] ?? '').trim().toLowerCase() === 'inactive';
       const studentId = id(row['Student ID']);
@@ -128,6 +132,13 @@
         if (!id(row['Student ID'])) continue;
         const student = index.get(`${type}:${id(row['Student ID'])}`);
         if (!student) {
+          if (inactiveStudents.has(`${type}:${id(row['Student ID'])}`) && knownName(row['Student ID'])) {
+            warningDetails.archivedLessons.push({
+              date: row.Date, studentId: row['Student ID'], name: knownName(row['Student ID']),
+              course: type, robot: row['Robot Name'] || '', status: row['Progress Status'] || '',
+            });
+            continue;
+          }
           unmatchedLogs += 1;
           warningDetails.lessons.push({
             date: row.Date, studentId: row['Student ID'], name: knownName(row['Student ID']),
@@ -191,12 +202,21 @@
           && review.status !== 'Unknown' && validDate && review.reviewedOn >= date && reviewMatchesCurrentRobot(student, review)
           && [review.robot, review.displayRobot].some((name) => name && robotNameKey(name, programme) === robotNameKey(row['Robot Name'], programme)));
         if (reviews.length === 1) continue;
+        const nextProgramme = validDate && nextProgrammeForRobot(student, row);
+        if (nextProgramme) {
+          warningDetails.futureRobots.push({
+            date: row.Date, studentId: row['Student ID'], name: student.name, robot: row['Robot Name'],
+            status: row['Progress Status'], programme: nextProgramme,
+          });
+          continue;
+        }
       }
       if (!mappedStatus || matches.length !== 1) {
         unmatchedRobots += 1;
         const reasons = [];
         if (!mappedStatus) reasons.push('Unrecognized progress status');
-        if (!matches.length) reasons.push('No matching robot progress record');
+        if (!matches.length) reasons.push(String(robotProgrammeForStudent(student)).trim().toLowerCase() === 'not assigned'
+          ? 'Student has no assigned Robot pathway' : 'No matching robot progress record');
         if (matches.length > 1) reasons.push('Multiple matching robot progress records');
         warningDetails.robots.push({
           date: row.Date, studentId: row['Student ID'], name: student.name,

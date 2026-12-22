@@ -61,6 +61,26 @@ test('merges active roster and live lessons without mutating starter progress', 
   }]);
 });
 
+test('separates lessons of inactive students without hiding unknown or conflicting identities', () => {
+  const sheets = data();
+  sheets.Students.push({ 'Student ID': 'I', Name: 'Inactive Student', 'Course type': 'AIKIRO', 'Paid Status': 'Inactive' });
+  sheets['Robot Progress Log'] = [
+    { 'Student ID': 'I', Date: '2026-01-01', 'Robot Name': 'Old Bot', 'Progress Status': 'finished' },
+    { 'Student ID': 'missing', Date: '2026-01-02', 'Robot Name': 'Other', 'Progress Status': 'finished' },
+  ];
+  let result = merge(state(), sheets);
+  assert.equal(result.warnings.unmatchedLogs, 1);
+  assert.equal(result.warningDetails.archivedLessons.length, 1);
+  assert.equal(result.warningDetails.archivedLessons[0].name, 'Inactive Student');
+  assert.equal(result.warningDetails.lessons[0].studentId, 'missing');
+  assert.equal(result.robotLessons.length, 0);
+
+  sheets.Students.push({ 'Student ID': 'I', Name: 'Different Student', 'Course type': 'AIKIRO', 'Paid Status': 'Inactive' });
+  result = merge(state(), sheets);
+  assert.equal(result.warnings.unmatchedLogs, 2);
+  assert.equal(result.warningDetails.archivedLessons.length, 0);
+});
+
 test('includes every non-inactive status across courses without changing payment status', () => {
   const baseline = state();
   baseline.robotStudents[0].includeWhenUnpaid = true;
@@ -279,6 +299,32 @@ test('matches Wrestler lessons to Fighter progress only for AIKIRO Lv1 additiona
   sheets['Robot Progress Log'] = [{ 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot Wrestler', 'Progress Status': 'finished' }];
   assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'Done');
   baseline.robotStudents[0].program = 'AIKIRO Lv1 original';
+  const otherProgramme = merge(baseline, sheets);
+  assert.equal(otherProgramme.robotProgress[0].Status, 'Not started');
+  assert.equal(otherProgramme.warnings.unmatchedRobots, 1);
+});
+
+test('matches the Dinasour spelling to Dinosaur only in AIKIRO level 4', () => {
+  const baseline = state();
+  baseline.robotStudents[0].program = 'AIKIRO Lv4_original';
+  baseline.robotProgress = [{ studentId: 'A', Robot: 'Dinosaur', Status: 'Not started' }];
+  const sheets = data();
+  sheets['Robot Progress Log'] = [{ 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Dinasourbot', 'Progress Status': 'in progress' }];
+  assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'In progress');
+  baseline.robotStudents[0].program = 'AIKIRO Lv3 original';
+  const otherProgramme = merge(baseline, sheets);
+  assert.equal(otherProgramme.robotProgress[0].Status, 'Not started');
+  assert.equal(otherProgramme.warnings.unmatchedRobots, 1);
+});
+
+test('matches confirmed DiveBot and DiceBot names only in ROBOKIT level 4', () => {
+  const baseline = state();
+  baseline.robotStudents[0].program = 'ROBOKIT Lv4';
+  baseline.robotProgress = [{ studentId: 'A', Robot: 'DiceBot', Status: 'Not started' }];
+  const sheets = data();
+  sheets['Robot Progress Log'] = [{ 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Dive Bot', 'Progress Status': 'finished' }];
+  assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'Done');
+  baseline.robotStudents[0].program = 'ROBOKIT Lv3';
   const otherProgramme = merge(baseline, sheets);
   assert.equal(otherProgramme.robotProgress[0].Status, 'Not started');
   assert.equal(otherProgramme.warnings.unmatchedRobots, 1);

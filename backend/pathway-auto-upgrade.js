@@ -68,4 +68,4 @@ function applyUpgrades(records, upgrades) {
   return result;
 }
 
-module.exports = { planUpgrades, applyUpgrades };
+module.exports = { planUpgrades, applyUpgrades, hongKongTime };

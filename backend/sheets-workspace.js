@@ -3,10 +3,12 @@ const { merge: mergeLiveSheets } = require('../local-live-sheets');
 const pathways = require('../local-pathways');
 const { sheetsForWorkspace } = require('./google-sheets');
 const { STATE_KEYS, WorkspaceConflictError } = require('./sheets-workspace-store');
-const { planUpgrades, applyUpgrades } = require('./pathway-auto-upgrade');
+const { planUpgrades, applyUpgrades, hongKongTime } = require('./pathway-auto-upgrade');
+const { nextRobotProgramme, sameRobotProgramme } = require('./pathway-upgrade-rules');
 
 const normalize = (value) => String(value || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 const studentId = (value) => String(value || '').trim().toUpperCase();
+const usesTracker = (starter, pathway) => Boolean(starter && !pathway?.autoPromoted && !pathway?.trackerOverride);
 const validDate = (value) => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
@@ -30,13 +32,13 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   for (const [type, key] of [['Robot', 'robotStudents'], ['Coding', 'codingStudents'], ['Math', 'mathStudents']]) {
     roster[key] = roster[key].map((student) => {
       const pathway = pathways.find(validatedPathways, type, student.studentId);
-      if (type === 'Robot' && starter && !pathway?.autoPromoted) {
+      if (type === 'Robot' && usesTracker(starter, pathway)) {
         const records = starter.robotHistory.filter((row) => studentId(row.studentId) === studentId(student.studentId));
         const programmes = [...new Set(records.map((row) => row.programme))];
         return { ...student, program: programmes.length === 1 ? programmes[0] : 'Not assigned',
           starterProgrammeIssue: programmes.length > 1 ? 'Multiple starter programme tabs; review the starter Sheet.' : '' };
       }
-      return pathway ? { ...student, ...(type === 'Robot' ? { program: pathway.programme, autoPromoted: Boolean(pathway.autoPromoted) } : { course: pathway.programme }) } : student;
+      return pathway ? { ...student, ...(type === 'Robot' ? { program: pathway.programme, autoPromoted: Boolean(pathway.autoPromoted), trackerOverride: Boolean(pathway.trackerOverride) } : { course: pathway.programme }) } : student;
     });
   }
   const inventory = inventoryFor(libraries, edits);
@@ -45,7 +47,7 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   for (const student of roster.robotStudents) {
     const programme = student.program;
     const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
-    const usesStarter = Boolean(starter && !pathway?.autoPromoted);
+    const usesStarter = usesTracker(starter, pathway);
     const starterRows = usesStarter ? starter.robotHistory.filter((row) => studentId(row.studentId) === studentId(student.studentId)
       && normalize(row.programme) === normalize(programme)) : [];
     const template = usesStarter
@@ -89,12 +91,25 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
     }
   }
   const base = { ...empty, ...roster, robotProgress };
+  const programmes = [...new Set(libraries.robots.map((row) => row['Programme Name']).filter(Boolean))];
   const live = mergeLiveSheets(base, sheets, {
     includeRobotProgressUpdate: (student, row) => {
       const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
-      return (starter && !pathway?.autoPromoted) || !pathway?.startedOn
+      return usesTracker(starter, pathway) || !pathway?.startedOn
         || pathways.afterPathwayChange(row.Date, pathway, row['Start Time'])
         || pathways.historicalRobotLessonMatches(row, pathway, libraries.robots);
+    },
+    nextProgrammeForRobot: (student, row) => {
+      if (student.starterProgrammeIssue) return '';
+      const currentKit = String(student.program || '').trim().match(/^(AIKIRO|ROBOKIT|UARO)\b/i)?.[1]?.toUpperCase();
+      const lessonKit = String(row['Course Type'] || '').trim().match(/^(AIKIRO|ROBOKIT|UARO|AIROBO)\b/i)?.[1]?.toUpperCase();
+      if (currentKit && lessonKit && currentKit !== lessonKit) return '';
+      const next = nextRobotProgramme(student.program, programmes);
+      if (!next) return '';
+      const key = pathways.robotNameKey(row['Robot Name'], next);
+      const matches = libraries.robots.filter((item) => sameRobotProgramme(item['Programme Name'], next)
+        && pathways.robotNameKey(item['Robot name'], next) === key);
+      return key && matches.length === 1 ? next : '';
     },
   });
   for (const [type, key] of [['Coding', 'codingStudents'], ['Math', 'mathStudents']]) {
@@ -112,7 +127,7 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
   const currentReviews = [];
   for (const student of live.robotStudents) {
     const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
-    if (starter && !pathway?.autoPromoted) continue;
+    if (usesTracker(starter, pathway)) continue;
     const latest = new Map();
     for (const review of acceptedReviews.filter((item) => studentId(item.studentId) === studentId(student.studentId)
       && normalize(item.programme) === normalize(student.program)
@@ -216,6 +231,44 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
           edits['student-pathways']?.version || 0, actor);
       }
       send(response, 200, { upgraded: upgrades.length });
+      return true;
+    }
+    if (method === 'POST' && path === '/workspace/robot-pathway') {
+      if (!readStarter) fail(409, 'Robot pathway confirmation is available only with a starter Sheet.');
+      const body = await readJson(request);
+      if (!body || typeof body.studentId !== 'string' || !body.studentId.trim()
+        || typeof body.programme !== 'string' || !body.programme.trim()
+        || !Number.isSafeInteger(body.expected_version) || body.expected_version < 0) fail(400, 'Invalid Robot pathway confirmation.');
+      const { workspace, edits, records } = await readWorkspace();
+      const version = edits['student-pathways']?.version || 0;
+      if (body.expected_version !== version) throw new WorkspaceConflictError();
+      const students = workspace.robotStudents.filter((student) => studentId(student.studentId) === studentId(body.studentId));
+      if (students.length !== 1) fail(400, 'An active Robot student is required.');
+      const student = students[0];
+      const options = [...new Set(workspace.robots.map((row) => row['Programme Name']).filter(Boolean))]
+        .filter((name) => sameRobotProgramme(name, body.programme));
+      if (options.length !== 1) fail(400, 'Choose one unambiguous Robot programme.');
+      const programme = options[0];
+      const sourceKit = String(student.jamesData?.['Course type'] || '').trim().match(/^(AIKIRO|ROBOKIT|UARO|AIROBO)\b/i)?.[1]?.toUpperCase();
+      const selectedKit = programme.match(/^(AIKIRO|ROBOKIT|UARO)\b/i)?.[1]?.toUpperCase();
+      if (sourceKit && sourceKit !== selectedKit) fail(400, 'The programme does not match the student’s Robot kit.');
+      const existing = pathways.find(records, 'Robot', student.studentId);
+      const previous = student.program === 'Not assigned' ? '' : student.program;
+      if (previous && sameRobotProgramme(previous, programme)) {
+        send(response, 200, { version });
+        return true;
+      }
+      const when = hongKongTime(now());
+      const changed = Boolean(previous && !sameRobotProgramme(previous, programme));
+      const history = [...(existing?.history || []), ...(changed ? [{ programme: previous, endedOn: when.date }] : [])];
+      const updated = {
+        courseType: 'Robot', studentId: student.studentId, programme,
+        startedOn: changed ? when.date : null, history, trackerOverride: true,
+        ...(changed ? { startedAfter: when.time } : {}),
+      };
+      const next = [...records.filter((record) => record !== existing), updated];
+      pathways.read({ getItem: () => JSON.stringify(next) });
+      send(response, 200, await store.update('student-pathways', next, version, actor));
       return true;
     }
     const edit = path.match(/^\/workspace\/edits\/([a-z0-9-]+)$/);
