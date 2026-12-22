@@ -1540,7 +1540,7 @@ function renderStudentProfile() {
   const starterIssuesMarkup = starterIssues.length
     ? `<p class="auth-help" role="status">${starterIssues.map((row) => `${text(row.Robot)}: ${text(row.starterStatusIssue)}`).join('; ')}</p>`
     : '';
-  const savedProgressMarkup = !(localWorkspaceAllowed && review?.hidePreviousTrackerProgress)
+  const savedProgressMarkup = !state.starterProgressSource && !(localWorkspaceAllowed && review?.hidePreviousTrackerProgress)
     && pathwayFor(student, 'Robot')?.startedOn && progress.length
     ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Previous tracker progress</h2></div><p>These saved records are retained separately; their programme may not be recorded.</p>${table(['Robot', 'Level', 'Status', 'Notes'], progress.map((row) => [text(row.Robot), text(row.Level || '—'), text(row.Status), text(row.Notes || '—')]), 'quick-note-table')}</div>`
     : '';
@@ -1564,7 +1564,7 @@ function renderStudentProfile() {
         </div>
       </div>
       <div class="journey-layout">
-        <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${student.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
+        <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${student.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : student.trackerOverride && pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Earlier lessons are matched to this pathway only when their robots can be identified unambiguously.</p>' : pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
           ${journeySteps.length ? journeySteps.map(({ row, label }, index) => `<div class="journey-step ${label}"><span class="journey-icon">${label === 'completed' ? icon('check') : label === 'current' ? icon('bot') : icon('clock')}</span><div><strong>${text(normalizeRobotName(row.Robot) || 'Robot')}</strong><small>${row.Status === 'Unknown' ? 'Status unknown' : label === 'completed' ? 'Completed' : label === 'current' ? 'Current robot' : 'Upcoming'}</small></div><button class="status-button" data-progress="${index}" ${row.conflict ? 'disabled title="Multiple saved records need review"' : localLiveSheetsEnabled || liveSheetsMode || pathwayFor(student, 'Robot')?.startedOn || row.reviewedProgress ? 'disabled title="Progress is read-only"' : ''}>${text(row.Status || 'Not started')}</button></div>`).join('') : '<div class="empty-state">No robot learning path is available yet.</div>'}
         </div></div>
       </div>
