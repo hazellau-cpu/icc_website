@@ -168,8 +168,19 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
 }
 
 function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = null, applyDemographics = async (workspace) => workspace, now = () => new Date() }) {
+  async function readSource(label, read) {
+    try {
+      return await read();
+    } catch (error) {
+      throw new Error(`${label}: ${error.message}`, { cause: error });
+    }
+  }
   async function readWorkspace() {
-    const [{ libraries, edits }, sheets, starter] = await Promise.all([store.read(), readSpreadsheet(), readStarter ? readStarter() : null]);
+    const [{ libraries, edits }, sheets, starter] = await Promise.all([
+      readSource('Dashboard spreadsheet read failed', () => store.read()),
+      readSource('Automation spreadsheet read failed', readSpreadsheet),
+      readStarter ? readSource('Starter spreadsheet read failed', readStarter) : null,
+    ]);
     const workspace = await applyDemographics(buildWorkspace(libraries, edits, sheets, starter), starter);
     const records = pathways.read({ getItem: () => JSON.stringify(arrayValue(edits, 'student-pathways')) });
     const currentTime = now();

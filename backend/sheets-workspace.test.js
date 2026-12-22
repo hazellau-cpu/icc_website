@@ -57,6 +57,19 @@ test('builds a Sheet-backed workspace with libraries, pathway and live progress'
   assert.equal(result.inventory[0]['Total center qty'], '');
 });
 
+test('identifies which spreadsheet read failed during bootstrap', async () => {
+  const failure = () => Promise.reject(new Error('connection timed out'));
+  const store = { read: async () => ({ libraries, edits: {} }) };
+  for (const [label, overrides] of [
+    ['Dashboard', { store: { read: failure } }],
+    ['Automation', { readSpreadsheet: failure }],
+    ['Starter', { readStarter: failure }],
+  ]) {
+    const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => sheetData, ...overrides });
+    await assert.rejects(router.bootstrap(), new RegExp(`${label} spreadsheet read failed: connection timed out`));
+  }
+});
+
 test('includes AIRobo students without assigning an unrecorded programme', () => {
   const source = structuredClone(sheetData);
   source.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'AIRobo', 'Paid Status': 'Paid' } });
