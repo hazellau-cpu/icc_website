@@ -23,6 +23,44 @@
     return name;
   }
 
+  function robotLessonStatus(value) {
+    const status = String(value || '').trim().toLowerCase();
+    return /^(finished|done|completed)$/.test(status) ? 'Done'
+      : /^(in progress|ongoing)$/.test(status) ? 'In progress'
+        : /^(not started|unfinished)$/.test(status) ? 'Not started' : '';
+  }
+
+  function uncertainRobotLessonDates(rows) {
+    const dates = new Map();
+    for (const row of rows) {
+      if (!isDate(row.Date)) continue;
+      if (!dates.has(row.Date)) dates.set(row.Date, []);
+      dates.get(row.Date).push(row['Start Time']);
+    }
+    return new Set([...dates].filter(([, times]) => times.length > 1
+      && (times.some((time) => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time || ''))
+        || new Set(times).size !== times.length)).map(([date]) => date));
+  }
+
+  function completePreviousRobot(previous, row, programme) {
+    if (!previous || previous.progress.Status !== 'In progress'
+      || !['In progress', 'Done'].includes(robotLessonStatus(row['Progress Status']))
+      || !isDate(previous.row.Date) || !isDate(row.Date)) return;
+    const earlier = previous.row.Date < row.Date || (previous.row.Date === row.Date
+      && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(previous.row['Start Time'] || '')
+      && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row['Start Time'] || '')
+      && previous.row['Start Time'] < row['Start Time']);
+    const kit = (value) => String(value || '').trim().match(/^(AIKIRO|ROBOKIT|UARO|AIROBO)\b/i)?.[1].toUpperCase();
+    const previousKit = kit(previous.row['Course Type']) || kit(programme);
+    const currentKit = kit(row['Course Type']);
+    const previousName = robotNameKey(previous.row['Robot Name'], programme);
+    const currentName = robotNameKey(row['Robot Name'], programme);
+    if (!earlier || !previousName || !currentName || previousName === currentName
+      || (previousKit && currentKit && previousKit !== currentKit)) return;
+    previous.progress.Status = 'Done';
+    previous.progress.inferredCompletion = { date: row.Date, time: row['Start Time'] || '' };
+  }
+
   function reconcileRobotProgress(programme, template, progress, student) {
     const used = new Set();
     const rows = template.map((item) => {
@@ -94,7 +132,11 @@
       const later = lessons.filter((lesson) => isDate(lesson.date) && lesson.date > review.reviewedOn
         && names.includes(robotNameKey(lesson.robot, programme)) && ['Done', 'In progress', 'Not started'].includes(lesson.status))
         .sort((a, b) => `${a.date} ${a.time || ''}`.localeCompare(`${b.date} ${b.time || ''}`)).at(-1);
-      return { ...row, sourceProgress: row.sourceProgress || row, Robot: review.displayRobot || row.Robot, Status: later?.status || review.status, reviewedProgress: !later };
+      const inferred = row.inferredCompletion;
+      const useInferred = isDate(inferred?.date) && inferred.date > review.reviewedOn
+        && (!later || `${inferred.date} ${inferred.time || ''}` > `${later.date} ${later.time || ''}`);
+      return { ...row, sourceProgress: row.sourceProgress || row, Robot: review.displayRobot || row.Robot,
+        Status: useInferred ? 'Done' : later?.status || review.status, reviewedProgress: !later && !useInferred };
     });
   }
 
@@ -194,11 +236,70 @@
     return Boolean(pathway.startedAfter && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) && time > pathway.startedAfter);
   }
 
+  function beforeAutomaticChange(date, pathway, time = '') {
+    if (!pathway?.autoPromoted || !isDate(date) || !isDate(pathway.startedOn)) return false;
+    if (date !== pathway.startedOn) return date < pathway.startedOn;
+    return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
+      && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(pathway.startedAfter) && time < pathway.startedAfter;
+  }
+
+  function historicalRobotLessonMatches(row, pathway, robots) {
+    if (!beforeAutomaticChange(row.Date, pathway, row['Start Time'])
+      || !Array.isArray(robots) || !Array.isArray(pathway.history) || !pathway.history.length) return false;
+    const sameProgramme = (left, right) => normaliseProgramme(left).replace(/\s+original$/, '')
+      === normaliseProgramme(right).replace(/\s+original$/, '');
+    const name = row['Robot Name'];
+    const currentKey = robotNameKey(name, pathway.programme);
+    if (!currentKey) return false;
+    const current = robots.filter((item) => sameProgramme(item['Programme Name'], pathway.programme)
+      && robotNameKey(item['Robot name'], pathway.programme) === currentKey);
+    if (current.length !== 1) return false;
+    return pathway.history.every((entry) => {
+      const previous = robots.filter((item) => sameProgramme(item['Programme Name'], entry.programme));
+      const snapshot = entry.completedRobots || [];
+      if (!previous.length && !snapshot.length) return false;
+      const previousNames = [...previous.map((item) => item['Robot name']), ...snapshot.map((item) => item.robot)];
+      const candidateNames = [name, current[0]['Robot name']];
+      return !previousNames.some((previousName) => robotNameKey(previousName, pathway.programme) === currentKey
+        || candidateNames.some((candidate) => robotNameKey(previousName, entry.programme) === robotNameKey(candidate, entry.programme)));
+    });
+  }
+
+  function codingLessonMatches(row, programme) {
+    const declared = String(row['Course Type'] || '').trim();
+    const selected = codingCurriculumProgramme(programme).toUpperCase();
+    const course = codingCurriculumProgramme(declared).toUpperCase();
+    if (/^CS[1-5]$/.test(course)) return course === selected;
+    if (/^CODE\s*COMBAT/i.test(declared)) return /^CS[1-5]$/.test(selected);
+    if (/^CODEMONKEY/i.test(declared)) return /^CODEMONKEY/i.test(selected)
+      && (!/P[12]/i.test(declared) || declared.toUpperCase().replace(/\s+/g, '') === selected.replace(/\s+/g, ''));
+    return true;
+  }
+
+  function historicalCodingLessonMatches(row, pathway) {
+    if (!beforeAutomaticChange(row.Date, pathway, row['Start Time'])
+      || !Array.isArray(pathway.history) || !pathway.history.length) return false;
+    const selected = normaliseProgramme(codingCurriculumProgramme(pathway.programme));
+    if (pathway.history.some((entry) => {
+      const previous = normaliseProgramme(codingCurriculumProgramme(entry.programme));
+      return previous === selected || (/^cs[1-5]$/.test(selected) && /^code\s*combat$/.test(previous))
+        || (selected.startsWith('codemonkey') && previous === 'codemonkey');
+    })) return false;
+    const declared = String(row['Course Type'] || '').trim();
+    const course = normaliseProgramme(codingCurriculumProgramme(declared));
+    if (/^cs[1-5]$/.test(selected)) return course === selected;
+    if (!/^codemonkey\s+p[12]$/.test(selected)) return false;
+    if (course === selected) return true;
+    const finished = Number(row["Today's Finished Level"] ?? row['Ending Level']);
+    return course === 'codemonkey' && Number.isSafeInteger(finished) && finished > 0
+      && (selected.endsWith('p1') ? finished < 88 : finished >= 88);
+  }
+
   function write(storage, records) {
     storage.setItem(key, JSON.stringify(records));
   }
 
-  const api = { read, find, update, afterPathwayChange, codingCurriculumProgramme, robotNameKey, reconcileRobotProgress, reviewedRobotPathway, reviewedRobotSequence, validateRobotReviews, applyRobotReviews, applyRobotProgressRemovals, write };
+  const api = { read, find, update, afterPathwayChange, historicalRobotLessonMatches, codingLessonMatches, historicalCodingLessonMatches, codingCurriculumProgramme, robotNameKey, robotLessonStatus, uncertainRobotLessonDates, completePreviousRobot, reconcileRobotProgress, reviewedRobotPathway, reviewedRobotSequence, validateRobotReviews, applyRobotReviews, applyRobotProgressRemovals, write };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ICCLocalPathways = api;
 })(globalThis);

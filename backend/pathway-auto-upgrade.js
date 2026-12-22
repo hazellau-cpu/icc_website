@@ -3,17 +3,6 @@ const { nextRobotProgramme, sameRobotProgramme, isRobotComplete, nextCodingProgr
 
 const id = (value) => String(value || '').trim().toUpperCase();
 
-function codingLessonMatches(lesson, programme) {
-  const declared = String(lesson.sourceRow?.['Course Type'] || '').trim();
-  const selected = pathways.codingCurriculumProgramme(programme).toUpperCase();
-  const course = pathways.codingCurriculumProgramme(declared).toUpperCase();
-  if (/^CS[1-5]$/.test(course)) return course === selected;
-  if (/^CODE\s*COMBAT/i.test(declared)) return /^CS[1-5]$/.test(selected);
-  if (/^CODEMONKEY/i.test(declared)) return /^CODEMONKEY/i.test(selected)
-    && (!/P[12]/i.test(declared) || declared.toUpperCase().replace(/\s+/g, '') === selected.replace(/\s+/g, ''));
-  return true;
-}
-
 function hongKongTime(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -48,9 +37,10 @@ function planUpgrades(workspace, libraries, records, now = new Date()) {
     const programme = student.course;
     const current = pathways.find(records, 'Coding', student.studentId);
     const lessons = workspace.codingLessons.filter((lesson) => id(lesson.studentId) === id(student.studentId)
-      && codingLessonMatches(lesson, programme)
+      && pathways.codingLessonMatches(lesson.sourceRow || {}, programme)
       && (!current?.startedOn || pathways.afterPathwayChange(
-        lesson.sourceRow?.Date, current, lesson.sourceRow?.['Start Time'])));
+        lesson.sourceRow?.Date, current, lesson.sourceRow?.['Start Time'])
+        || pathways.historicalCodingLessonMatches(lesson.sourceRow || {}, current)));
     const levels = lessons.map((lesson) => Number(lesson.sourceRow?.["Today's Finished Level"]))
       .filter((level) => Number.isFinite(level) && level > 0);
     const finished = levels.length ? Math.max(...levels) : null;

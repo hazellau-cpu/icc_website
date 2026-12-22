@@ -44,6 +44,61 @@ test('automatic upgrades distinguish lessons on the same day when their time is 
   assert.equal(pathways.afterPathwayChange('2026-01-04', pathway, ''), true);
 });
 
+test('carries earlier robot lessons forward only when prior pathways cannot claim the robot', () => {
+  const robots = [
+    { 'Programme Name': 'AIKIRO Lv1 original', 'Robot name': 'Old Bot' },
+    { 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Shared Bot' },
+    { 'Programme Name': 'AIKIRO Lv2 original', 'Robot name': 'Hand Bot' },
+    { 'Programme Name': 'AIKIRO Lv2 original', 'Robot name': 'Shared Bot' },
+  ];
+  const pathway = { autoPromoted: true, programme: 'AIKIRO Lv2 original', startedOn: '2026-01-03', startedAfter: '10:00',
+    history: [{ programme: 'AIKIRO Lv1', endedOn: '2026-01-02' }, { programme: 'AIKIRO Lv1 additional', endedOn: '2026-01-03' }] };
+  const row = { Date: '2026-01-02', 'Robot Name': 'Robot Hand' };
+  assert.equal(pathways.historicalRobotLessonMatches(row, pathway, robots), true);
+  assert.equal(pathways.historicalRobotLessonMatches({ ...row, 'Robot Name': 'Shared Bot' }, pathway, robots), false);
+  assert.equal(pathways.historicalRobotLessonMatches({ ...row, 'Robot Name': 'Old Bot' }, pathway, robots), false);
+  assert.equal(pathways.historicalRobotLessonMatches({ ...row, Date: '2026-01-03', 'Start Time': '09:59' }, pathway, robots), true);
+  for (const time of ['', '10:00', '10:01']) {
+    assert.equal(pathways.historicalRobotLessonMatches({ ...row, Date: '2026-01-03', 'Start Time': time }, pathway, robots), false);
+  }
+  assert.equal(pathways.historicalRobotLessonMatches({ ...row, Date: '2026-02-30' }, pathway, robots), false);
+  assert.equal(pathways.historicalRobotLessonMatches(row, { ...pathway, autoPromoted: false }, robots), false);
+  assert.equal(pathways.historicalRobotLessonMatches(row, pathway, [...robots, { ...robots[2], 'Robot name': 'Robot Hand' }]), false);
+  const unknownHistory = { ...pathway, history: [{ programme: 'Missing programme', endedOn: '2026-01-03' }] };
+  assert.equal(pathways.historicalRobotLessonMatches(row, unknownHistory, robots), false);
+  unknownHistory.history[0].completedRobots = [{ robot: 'Another Bot', status: 'Done' }];
+  assert.equal(pathways.historicalRobotLessonMatches(row, unknownHistory, robots), true);
+  unknownHistory.history[0].completedRobots = [{ robot: 'Hand Bot', status: 'Done' }];
+  assert.equal(pathways.historicalRobotLessonMatches(row, unknownHistory, robots), false);
+
+  const aliasPathway = { ...pathway, programme: 'ROBOKIT Lv3', history: [{ programme: 'ROBOKIT Lv2' }] };
+  const aliasRobots = [{ 'Programme Name': 'ROBOKIT Lv2', 'Robot name': 'GunBot' },
+    { 'Programme Name': 'ROBOKIT Lv3', 'Robot name': 'GunBot' }];
+  assert.equal(pathways.historicalRobotLessonMatches({ ...row, 'Robot Name': 'CannoBot' }, aliasPathway, aliasRobots), false);
+});
+
+test('carries earlier coding lessons only with an identifiable current programme', () => {
+  const pathway = { autoPromoted: true, programme: 'CS2', startedOn: '2026-01-03', startedAfter: '10:00',
+    history: [{ programme: 'CS1', endedOn: '2026-01-03' }] };
+  const row = { Date: '2026-01-02', 'Course Type': 'CodeCombat Lv2', "Today's Finished Level": 4 };
+  assert.equal(pathways.historicalCodingLessonMatches(row, pathway), true);
+  for (const course of ['Coding', 'CodeCombat', 'CS1', 'CodeMonkey P2', '']) {
+    assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': course }, pathway), false);
+  }
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, Date: '2026-01-03', 'Start Time': '' }, pathway), false);
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, Date: '2026-01-03', 'Start Time': '09:59' }, pathway), true);
+  assert.equal(pathways.historicalCodingLessonMatches(row, { ...pathway, autoPromoted: false }), false);
+  assert.equal(pathways.historicalCodingLessonMatches(row, { ...pathway, history: [...pathway.history, { programme: 'CodeCombat Lv2' }] }), false);
+  assert.equal(pathways.historicalCodingLessonMatches(row, { ...pathway, history: [{ programme: 'CodeCombat' }] }), false);
+  const monkey = { ...pathway, programme: 'CodeMonkey P2', history: [{ programme: 'CodeMonkey P1' }] };
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': 'CodeMonkey', "Today's Finished Level": 88 }, monkey), true);
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': 'CodeMonkey', "Today's Finished Level": 87 }, monkey), false);
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': 'CodeMonkey P2' }, monkey), true);
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': 'Coding', "Today's Finished Level": 100 }, monkey), false);
+  assert.equal(pathways.historicalCodingLessonMatches({ ...row, 'Course Type': 'CodeMonkey P2' },
+    { ...monkey, history: [{ programme: 'CodeMonkey' }] }), false);
+});
+
 test('invalid saved data and invalid updates fail instead of overwriting records', () => {
   assert.throws(() => pathways.read(storage('{')), SyntaxError);
   assert.throws(() => pathways.read(storage(JSON.stringify([{ courseType: 'Robot' }]))), /invalid/);
@@ -157,6 +212,15 @@ test('reviewed progress is programme-specific and later lessons supersede it', (
   assert.equal(pathways.applyRobotReviews(rows, reviews, 'ROBOKIT Lv4', later)[0].Status, 'In progress');
   assert.throws(() => pathways.validateRobotReviews([], [...reviews, reviews[0]]), /duplicate/);
   assert.throws(() => pathways.validateRobotReviews([], [{ ...reviews[0], reviewedOn: '2026-02-30' }]), /invalid/);
+});
+
+test('later inferred completion supersedes an earlier robot review', () => {
+  const reviews = [{ studentId: 'S1', programme: 'ROBOKIT Lv4', robot: 'DiceBot', status: 'In progress', reviewedOn: '2026-01-02' }];
+  const row = { Robot: 'DiceBot', Status: 'Done', inferredCompletion: { date: '2026-01-03', time: '10:00' } };
+  assert.equal(pathways.applyRobotReviews([row], reviews, 'ROBOKIT Lv4', [])[0].Status, 'Done');
+  assert.equal(pathways.applyRobotReviews([row], [{ ...reviews[0], reviewedOn: '2026-01-03' }], 'ROBOKIT Lv4', [])[0].Status, 'In progress');
+  const later = [{ date: '2026-01-04', time: '10:00', robot: 'DiceBot', status: 'In progress' }];
+  assert.equal(pathways.applyRobotReviews([row], reviews, 'ROBOKIT Lv4', later)[0].Status, 'In progress');
 });
 
 test('unknown reviewed progress stays unknown until a later lesson confirms a status', () => {

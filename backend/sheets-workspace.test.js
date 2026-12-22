@@ -74,6 +74,77 @@ test('keeps earlier lessons out of a newly changed pathway', () => {
   assert.equal(result.robotLessons.length, 1);
 });
 
+test('carries identifiable earlier robot lessons into automatic upgrades with latest status', () => {
+  const lib = structuredClone(libraries);
+  lib.robots = [
+    { 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Battle Bot' },
+    ...['Robot Hand', 'Scale Protector', 'Shooting Bot', 'Jeep Bot', 'Battle Bot']
+      .map((name) => ({ 'Programme Name': 'AIKIRO Lv2 original', 'Robot name': name })),
+  ];
+  const changed = { ...path, programme: 'AIKIRO Lv2 original', startedOn: '2026-01-03',
+    startedAfter: '10:00', autoPromoted: true,
+    history: [{ programme: 'AIKIRO Lv1 additional', endedOn: '2026-01-03', completedRobots: [{ robot: 'Battle Bot', status: 'Done' }] }] };
+  const source = structuredClone(sheetData);
+  source.progressLogs[0].rows = [
+    { values: { 'Student ID': 'A', Date: '2026-01-01', 'Start Time': '09:00', 'Robot Name': 'Robot Hand', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Start Time': '09:00', 'Robot Name': 'Scale Protector', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-01', 'Start Time': '09:00', 'Robot Name': 'Shooting Bot', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Start Time': '09:00', 'Robot Name': 'Shooting Bot', 'Progress Status': 'In progress' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-03', 'Start Time': '09:59', 'Robot Name': 'Jeep Bot', 'Progress Status': 'Finished' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Start Time': '09:00', 'Robot Name': 'Battle Bot', 'Progress Status': 'Finished' } },
+  ];
+  const starter = { demographics: [], robotHistory: [] };
+  const edits = { 'student-pathways': { value: [changed], version: 1 } };
+  const result = buildWorkspace(lib, edits, source, starter);
+  assert.deepEqual(result.robotProgress.map((row) => [row.Robot, row.Status]), [
+    ['Robot Hand', 'Done'], ['Scale Protector', 'Done'], ['Shooting Bot', 'In progress'],
+    ['Jeep Bot', 'Done'], ['Battle Bot', 'Not started'],
+  ]);
+  assert.equal(result.robotLessons.length, 6);
+  source.progressLogs[0].rows.push({ values: { 'Student ID': 'A', Date: '2026-01-03', 'Start Time': '10:01', 'Robot Name': 'Shooting Bot', 'Progress Status': 'Finished' } });
+  assert.equal(buildWorkspace(lib, edits, source, starter).robotProgress[2].Status, 'Done');
+});
+
+test('a later robot in the next pathway completes the current pathway and carries forward after upgrade', () => {
+  const lib = structuredClone(libraries);
+  lib.robots.push({ 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': 'Robot Bird' });
+  const source = structuredClone(sheetData);
+  source.progressLogs[0].rows = [
+    { values: { 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot Dancer', 'Progress Status': 'In progress' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-02', 'Robot Name': 'Robot Bird', 'Progress Status': 'In progress' } },
+  ];
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'AIKIRO Lv1', robot: 'Robot Dancer', status: 'Unfinished' }] };
+  const { planUpgrades, applyUpgrades } = require('./pathway-auto-upgrade');
+  const before = buildWorkspace(lib, {}, source, starter);
+  assert.equal(before.robotProgress[0].Status, 'Done');
+  const upgrades = planUpgrades(before, lib, [], new Date('2026-01-03T02:05:00Z'));
+  assert.equal(upgrades.length, 1);
+  const records = applyUpgrades([], upgrades);
+  const after = buildWorkspace(lib, { 'student-pathways': { value: records, version: 1 } }, source, starter);
+  assert.equal(after.robotStudents[0].program, 'AIKIRO Lv1 additional');
+  assert.equal(after.robotProgress[0].Status, 'In progress');
+});
+
+test('automatic coding advancement uses identifiable earlier lessons but not generic course labels', () => {
+  const lib = structuredClone(libraries);
+  lib.curriculum = [
+    { 'Program name': 'CS1', Level: 1 }, { 'Program name': 'CS2', Level: 2 },
+    { 'Program name': 'CS3', Level: 1 },
+  ];
+  const data = structuredClone(sheetData);
+  data.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'CodeCombat', 'Paid Status': 'Paid' } });
+  data.progressLogs[1].rows.push({ values: { 'Student ID': 'C', Date: '2026-01-02', 'Course Type': 'CodeCombat', 'Ending Level': 2 } });
+  const record = { courseType: 'Coding', studentId: 'C', programme: 'CS2', startedOn: '2026-01-03',
+    startedAfter: '10:00', autoPromoted: true, history: [{ programme: 'CS1', endedOn: '2026-01-03' }] };
+  const edits = { 'student-pathways': { value: [record], version: 1 } };
+  const { planUpgrades } = require('./pathway-auto-upgrade');
+  assert.deepEqual(planUpgrades(buildWorkspace(lib, edits, data), lib, [record]), []);
+  data.progressLogs[1].rows[0].values['Course Type'] = 'CodeCombat Lv2';
+  const upgrades = planUpgrades(buildWorkspace(lib, edits, data), lib, [record]);
+  assert.equal(upgrades.length, 1);
+  assert.equal(upgrades[0].programme, 'CS3');
+});
+
 test('marks progress unknown when no Sheet lesson confirms it', () => {
   const noLessons = structuredClone(sheetData);
   noLessons.progressLogs[0].rows = [];

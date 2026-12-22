@@ -111,6 +111,66 @@ test('preserves older robot progress when later lessons belong to a new pathway'
   assert.equal(result.robotLessons.length, 2);
 });
 
+test('marks the previous in-progress robot done when a later lesson starts a different robot', () => {
+  const baseline = state();
+  baseline.robotProgress = ['Robot A', 'Robot B', 'Robot C']
+    .map((Robot) => ({ studentId: 'A', Robot, Status: 'Not started' }));
+  const sheets = data();
+  sheets['Robot Progress Log'] = [
+    { 'Student ID': 'A', Date: '2026-01-03', 'Robot Name': 'Robot C', 'Progress Status': 'finished' },
+    { 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot A', 'Progress Status': 'in progress' },
+    { 'Student ID': 'A', Date: '2026-01-02', 'Robot Name': 'Robot B', 'Progress Status': 'in progress' },
+  ];
+  assert.deepEqual(merge(baseline, sheets).robotProgress.map((row) => row.Status), ['Done', 'Done', 'Done']);
+  sheets['Robot Progress Log'].push({ 'Student ID': 'A', Date: '2026-01-04', 'Robot Name': 'Robot A', 'Progress Status': 'in progress' });
+  assert.deepEqual(merge(baseline, sheets).robotProgress.map((row) => row.Status), ['In progress', 'Done', 'Done']);
+});
+
+test('does not infer completion from ambiguous order, the same robot, or a not-started lesson', () => {
+  const baseline = state();
+  baseline.robotProgress = ['Robot A', 'Robot B']
+    .map((Robot) => ({ studentId: 'A', Robot, Status: 'Not started' }));
+  const sheets = data();
+  const first = { 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot A', 'Progress Status': 'in progress' };
+  const next = { 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot B', 'Progress Status': 'in progress' };
+  for (const second of [
+    next,
+    { ...next, 'Start Time': '10:00' },
+    { ...next, Date: '2026-01-02', 'Progress Status': 'not started' },
+    { ...next, Date: '2026-01-02', 'Robot Name': 'A Bot' },
+    { ...next, Date: '2026-02-30' },
+    { ...next, Date: '2026-01-02', 'Course Type': 'ROBOKIT' },
+  ]) {
+    sheets['Robot Progress Log'] = [first, second];
+    assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'In progress');
+  }
+  sheets['Robot Progress Log'] = [{ ...first, 'Start Time': '09:00' }, { ...next, 'Start Time': '10:00' }];
+  assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'Done');
+  sheets['Robot Progress Log'] = [first, { ...next, Date: '2026-01-02', 'Progress Status': '' },
+    { ...next, Date: '2026-01-03' }];
+  assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'In progress');
+  baseline.robotProgress.push({ studentId: 'A', Robot: 'Robot C', Status: 'Not started' });
+  sheets['Robot Progress Log'] = [first, next,
+    { ...next, Date: '2026-01-02', 'Robot Name': 'Robot C' }];
+  assert.deepEqual(merge(baseline, sheets).robotProgress.map((row) => row.Status), ['In progress', 'In progress', 'In progress']);
+});
+
+test('keeps robot transitions separate by student and can infer completion before the next pathway', () => {
+  const baseline = state();
+  baseline.robotProgress = [{ studentId: 'A', Robot: 'Robot A', Status: 'Not started' }];
+  const sheets = data();
+  sheets.Students.push({ 'Student ID': 'D', Name: 'Student D', 'Course type': 'AIKIRO', 'Paid Status': 'Paid' });
+  sheets['Robot Progress Log'] = [
+    { 'Student ID': 'A', Date: '2026-01-01', 'Robot Name': 'Robot A', 'Progress Status': 'in progress' },
+    { 'Student ID': 'D', Date: '2026-01-02', 'Robot Name': 'Robot B', 'Progress Status': 'in progress' },
+  ];
+  assert.equal(merge(baseline, sheets).robotProgress[0].Status, 'In progress');
+  sheets['Robot Progress Log'].push({ 'Student ID': 'A', Date: '2026-01-03', 'Robot Name': 'Robot B', 'Progress Status': 'in progress' });
+  const result = merge(baseline, sheets);
+  assert.equal(result.robotProgress[0].Status, 'Done');
+  assert.equal(result.warningDetails.robots.some((warning) => warning.robot === 'Robot B'), true);
+});
+
 test('rejects duplicate active IDs within a course', () => {
   const sheets = data();
   sheets.Students.push({ ...sheets.Students[0] });

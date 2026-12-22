@@ -867,18 +867,28 @@ function programmeRobotProgress(student) {
       Robot: row['Robot name'], Sequence: row.Sequence, Status: 'Not started', Level: row.Level,
       Student: student.name, studentId: student.studentId,
     }));
-    const lessons = state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student)
-      && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway, lesson.sourceRow?.['Start Time']))
+    const lessons = state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student))
       .sort((a, b) => `${a.sourceRow?.Date || ''} ${a.sourceRow?.['Start Time'] || ''}`.localeCompare(`${b.sourceRow?.Date || ''} ${b.sourceRow?.['Start Time'] || ''}`));
+    const uncertainDates = window.ICCLocalPathways.uncertainRobotLessonDates(lessons.map((lesson) => ({
+      ...lesson.sourceRow, Date: lessonDateKey(lesson.sourceRow?.Date),
+    })));
+    let previous = null;
     for (const lesson of lessons) {
       const source = lesson.sourceRow || {};
+      const row = { ...source, Date: lessonDateKey(source.Date) };
+      const uncertain = uncertainDates.has(row.Date);
+      if (!uncertain) window.ICCLocalPathways.completePreviousRobot(previous, row, studentProgramme(student));
+      previous = null;
+      if (!window.ICCLocalPathways.afterPathwayChange(row.Date, pathway, row['Start Time'])
+        && !window.ICCLocalPathways.historicalRobotLessonMatches(row, pathway,
+          state.robots.length ? state.robots : services?.LibraryService.getRobotLibrary?.() || [])) continue;
       const robotKey = (name) => window.ICCLocalPathways.robotNameKey(name, studentProgramme(student));
       const matches = records.filter((row) => robotKey(row.Robot) === robotKey(source['Robot Name']));
-      const status = String(source['Progress Status'] || '').trim().toLowerCase();
-      if (matches.length !== 1) continue;
-      if (/^(finished|done|completed)$/.test(status)) matches[0].Status = 'Done';
-      else if (/^(in progress|ongoing)$/.test(status)) matches[0].Status = 'In progress';
-      else if (/^(not started|unfinished)$/.test(status)) matches[0].Status = 'Not started';
+      const status = window.ICCLocalPathways.robotLessonStatus(source['Progress Status']);
+      if (matches.length !== 1 || !status) continue;
+      matches[0].Status = status;
+      delete matches[0].inferredCompletion;
+      if (status === 'In progress' && !uncertain) previous = { row, progress: matches[0] };
     }
     return reviewedProgrammeRobotProgress(student, records);
   }
@@ -1638,7 +1648,9 @@ function codingLessonHistory(student) {
     const lower = Math.min(startLevel ?? endLevel ?? 0, endLevel ?? startLevel ?? 0);
     const upper = Math.max(startLevel ?? endLevel ?? 0, endLevel ?? startLevel ?? 0);
     const date = lessonDateKey(source['Lesson Date'] || source.Date || lesson['Lesson Date'] || lesson['Lesson time']);
-    const appliesToPathway = !pathway?.startedOn || window.ICCLocalPathways.afterPathwayChange(date, pathway, source['Start Time']);
+    const appliesToPathway = window.ICCLocalPathways.codingLessonMatches(source, studentProgramme(student))
+      && (!pathway?.startedOn || window.ICCLocalPathways.afterPathwayChange(date, pathway, source['Start Time'])
+        || window.ICCLocalPathways.historicalCodingLessonMatches({ ...source, Date: date }, pathway));
     const topics = lower && appliesToPathway ? [...new Set(curriculum.filter((row) => Number(row.Level) >= lower && Number(row.Level) <= upper).map((row) => String(row.Topic || '').trim()).filter(Boolean))] : [];
     return {
       date, startLevel, endLevel, topics,
@@ -1664,7 +1676,14 @@ function buildCodingDashboard(student, lessons) {
     .filter((value) => Number.isFinite(value));
   const sourceFinishedLevel = numericLevel(student.sourceRow?.["Today's Finished Level"] ?? student.sourceRow?.['Ending Level'] ?? student.finishedLevel);
   const newPathwayLevels = pathway?.startedOn ? state.codingLessons
-    .filter((lesson) => studentRecordMatches(lesson, student) && window.ICCLocalPathways.afterPathwayChange(lessonDateKey(lesson.sourceRow?.Date), pathway, lesson.sourceRow?.['Start Time']))
+    .filter((lesson) => {
+      const source = lesson.sourceRow || {};
+      const date = lessonDateKey(source.Date);
+      return studentRecordMatches(lesson, student)
+        && window.ICCLocalPathways.codingLessonMatches(source, studentProgramme(student))
+        && (window.ICCLocalPathways.afterPathwayChange(date, pathway, source['Start Time'])
+          || window.ICCLocalPathways.historicalCodingLessonMatches({ ...source, Date: date }, pathway));
+    })
     .map((lesson) => numericLevel(lesson.sourceRow?.["Today's Finished Level"]))
     .filter((value) => Number.isFinite(value) && value >= minimumLevel && value <= maxLevel) : [];
   const finishedLevel = pathway?.startedOn

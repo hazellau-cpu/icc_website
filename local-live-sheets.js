@@ -3,7 +3,7 @@
   const { typeForCourse: courseType } = typeof module !== 'undefined' && module.exports
     ? require('./local-calendar-mapping')
     : root.ICCLocalCalendar;
-  const { robotNameKey } = typeof module !== 'undefined' && module.exports
+  const { robotNameKey, robotLessonStatus, uncertainRobotLessonDates, completePreviousRobot } = typeof module !== 'undefined' && module.exports
     ? require('./local-pathways')
     : root.ICCLocalPathways;
   const personName = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -150,15 +150,28 @@
         };
         const field = type === 'Robot' ? 'Student name' : `Student (${type})`;
         lessons[type].push({ studentId: student.studentId, [field]: student.name, 'Lesson time': row.Date, Tutor: row.Tutor, Remarks: row.Remarks, sourceRow });
-        if (type === 'Robot' && row['Robot Name'] && row['Progress Status']) robotUpdates.push({ student, row });
+        if (type === 'Robot') robotUpdates.push({ student, row });
       }
     }
     robotUpdates.sort((a, b) => `${a.row.Date} ${a.row['Start Time']}`.localeCompare(`${b.row.Date} ${b.row['Start Time']}`));
     const progress = state.robotProgress.map((row) => ({ ...row }));
+    const previousLessons = new Map();
+    const rowsByStudent = new Map();
     for (const { student, row } of robotUpdates) {
+      if (!rowsByStudent.has(student)) rowsByStudent.set(student, []);
+      rowsByStudent.get(student).push({ ...row, Date: lessonDate(row) });
+    }
+    const uncertainDates = new Map([...rowsByStudent].map(([student, rows]) => [student, uncertainRobotLessonDates(rows)]));
+    for (const { student, row } of robotUpdates) {
+      const previous = previousLessons.get(student);
+      previousLessons.delete(student);
+      const programme = robotProgrammeForStudent(student);
+      const date = lessonDate(row);
+      const uncertain = uncertainDates.get(student).has(date);
+      if (!uncertain) completePreviousRobot(previous, { ...row, Date: date }, programme);
+      if (!row['Robot Name'] || !row['Progress Status']) continue;
       if (!includeRobotProgressUpdate(student, row)) continue;
-      const status = String(row['Progress Status']).trim().toLowerCase();
-      const mappedStatus = /^(finished|done|completed)$/.test(status) ? 'Done' : /^(in progress|ongoing)$/.test(status) ? 'In progress' : /^(not started|unfinished)$/.test(status) ? 'Not started' : '';
+      const mappedStatus = robotLessonStatus(row['Progress Status']);
       const matches = progress.filter((item) => {
         const progressId = id(item.studentId || item.sourceRow?.['Student ID']);
         const sameStudent = progressId
@@ -192,6 +205,10 @@
         continue;
       }
       matches[0].Status = mappedStatus;
+      delete matches[0].inferredCompletion;
+      if (mappedStatus === 'In progress' && !uncertain) previousLessons.set(student, {
+        row: { ...row, Date: date }, progress: matches[0],
+      });
     }
     for (const student of students.Coding) {
       const latest = lessons.Coding.filter((lesson) => id(lesson.studentId) === id(student.studentId) && lesson.sourceRow["Today's Finished Level"] !== '')

@@ -93,7 +93,8 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
     includeRobotProgressUpdate: (student, row) => {
       const pathway = pathways.find(validatedPathways, 'Robot', student.studentId);
       return (starter && !pathway?.autoPromoted) || !pathway?.startedOn
-        || pathways.afterPathwayChange(row.Date, pathway, row['Start Time']);
+        || pathways.afterPathwayChange(row.Date, pathway, row['Start Time'])
+        || pathways.historicalRobotLessonMatches(row, pathway, libraries.robots);
     },
   });
   for (const [type, key] of [['Coding', 'codingStudents'], ['Math', 'mathStudents']]) {
