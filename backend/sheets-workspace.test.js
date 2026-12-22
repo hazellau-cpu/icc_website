@@ -353,6 +353,129 @@ test('does not upgrade incomplete or ambiguous robot pathways', () => {
   assert.deepEqual(planUpgrades(buildWorkspace(lib, {}, source, starter), lib, []), []);
 });
 
+test('ROBOKIT exams are reminded and gate level-ups until the matching lesson comment', async () => {
+  const lib = structuredClone(libraries);
+  lib.robots = [
+    { 'Programme Name': 'ROBOKIT Lv1', 'Robot name': 'RabbitBot' },
+    { 'Programme Name': 'ROBOKIT Lv2', 'Robot name': 'BirdBot' },
+  ];
+  const data = structuredClone(sheetData);
+  data.students[0].values['Course type'] = 'ROBOKIT';
+  data.progressLogs[0].rows = [];
+  const starter = { demographics: [], robotHistory: [{ studentId: 'A', programme: 'ROBOKIT Lv1', robot: 'RabbitBot', status: 'Finished' }] };
+  let edits = {};
+  const store = {
+    async read() { return { libraries: lib, edits: structuredClone(edits) }; },
+    async update(key, value, version) {
+      if ((edits[key]?.version || 0) !== version) throw new WorkspaceConflictError();
+      edits[key] = { value: structuredClone(value), version: version + 1 };
+      return { key, version: version + 1 };
+    },
+  };
+  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => data, readStarter: async () => starter,
+    now: () => new Date('2026-01-03T02:05:00Z') });
+  async function changePathway(programme) {
+    let response;
+    await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+      new URL('/workspace/robot-pathway', 'http://example.test'),
+      async () => ({ studentId: 'A', programme, expected_version: edits['student-pathways']?.version || 0 }),
+      (_, status, value) => { response = { status, value }; });
+    return response;
+  }
+  let workspace = await router.bootstrap();
+  assert.deepEqual(workspace.robotExamReminders, [{ studentId: 'A', name: 'Student A', programme: 'ROBOKIT Lv1', level: 1 }]);
+  assert.equal(workspace.pendingAutoUpgrades, 0);
+  await assert.rejects(changePathway('ROBOKIT Lv2'), /record.*完成 level 1 考試/);
+
+  const exam = { 'Student ID': 'A', Date: '2026-01-02', 'Course Type': 'ROBOKIT', Comment: '' };
+  data.progressLogs[0].rows.push({ values: exam });
+  for (const comment of ['完成 level 2 考試', '未完成 level 1 考試', '下週完成 level 1 考試', '完成 level 1 考試，但不合格']) {
+    exam.Comment = comment;
+    workspace = await router.bootstrap();
+    assert.equal(workspace.robotExamReminders.length, 1, comment);
+    assert.equal(workspace.pendingAutoUpgrades, 0, comment);
+  }
+  exam.Comment = '今天表現不錯，完成 level 1 考試';
+  exam.Date = '2026-01-04';
+  assert.equal((await router.bootstrap()).pendingAutoUpgrades, 0);
+  exam.Date = '2026-01-02';
+  exam['Course Type'] = 'AIKIRO';
+  assert.equal((await router.bootstrap()).pendingAutoUpgrades, 0);
+  exam['Course Type'] = 'ROBOKIT';
+  exam.Date = '2026-01-03';
+  exam['Start Time'] = '11:00';
+  assert.equal((await router.bootstrap()).pendingAutoUpgrades, 0);
+  exam.Date = '2026-01-02';
+  workspace = await router.bootstrap();
+  assert.deepEqual(workspace.robotExamReminders, []);
+  assert.equal(workspace.pendingAutoUpgrades, 1);
+
+  starter.robotHistory[0].status = 'Unfinished';
+  assert.equal((await router.bootstrap()).pendingAutoUpgrades, 0);
+  await assert.rejects(changePathway('ROBOKIT Lv2'), /Finish all robots/);
+  starter.robotHistory[0].status = 'Finished';
+  let response;
+  await router.handle({ method: 'POST', authenticatedUser: { email: 'editor@example.test' } }, {},
+    new URL('/workspace/auto-upgrade', 'http://example.test'), async () => ({}),
+    (_, status, value) => { response = { status, value }; });
+  assert.deepEqual(response, { status: 200, value: { upgraded: 1 } });
+  assert.equal((await router.bootstrap()).robotStudents[0].program, 'ROBOKIT Lv2');
+});
+
+test('ROBOKIT exam reminders work at the final level and ignore exams from an earlier attempt', async () => {
+  const lib = structuredClone(libraries);
+  lib.robots = [{ 'Programme Name': 'ROBOKIT Lv1', 'Robot name': 'RabbitBot' }];
+  const data = structuredClone(sheetData);
+  data.students[0].values['Course type'] = 'ROBOKIT';
+  data.progressLogs[0].rows = [
+    { values: { 'Student ID': 'A', Date: '2026-01-01', Comment: '完成 level 1 考試' } },
+    { values: { 'Student ID': 'A', Date: '2026-01-03', 'Start Time': '11:00', 'Robot Name': 'RabbitBot', 'Progress Status': 'Finished' } },
+  ];
+  const record = { courseType: 'Robot', studentId: 'A', programme: 'ROBOKIT Lv1', startedOn: '2026-01-02',
+    startedAfter: '10:00', trackerOverride: true, history: [{ programme: 'ROBOKIT Lv1', endedOn: '2026-01-02' }] };
+  const edits = { 'student-pathways': { value: [record], version: 1 } };
+  const store = { async read() { return { libraries: lib, edits }; } };
+  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => data,
+    readStarter: async () => ({ demographics: [], robotHistory: [] }), now: () => new Date('2026-01-04T02:00:00Z') });
+  assert.equal((await router.bootstrap()).robotExamReminders.length, 1);
+  data.progressLogs[0].rows.push({ values: { 'Student ID': 'A', Date: '2026-01-03', Comment: '完成 level 1 考試' } });
+  assert.equal((await router.bootstrap()).robotExamReminders.length, 0);
+});
+
+test('shared pathway edits cannot advance ROBOKIT before its exam', async () => {
+  const lib = structuredClone(libraries);
+  lib.robots = [
+    { 'Programme Name': 'ROBOKIT Lv1', 'Robot name': 'RabbitBot' },
+    { 'Programme Name': 'ROBOKIT Lv2', 'Robot name': 'BirdBot' },
+  ];
+  const data = structuredClone(sheetData);
+  data.students[0].values['Course type'] = 'ROBOKIT';
+  data.progressLogs[0].rows = [{ values: { 'Student ID': 'A', Date: '2026-01-02', 'Robot Name': 'RabbitBot', 'Progress Status': 'Finished' } }];
+  const current = { ...path, programme: 'ROBOKIT Lv1' };
+  let edits = { 'student-pathways': { value: [current], version: 1 } };
+  const store = {
+    async read() { return { libraries: lib, edits: structuredClone(edits) }; },
+    async update(key, value, version) {
+      if (edits[key].version !== version) throw new WorkspaceConflictError();
+      edits[key] = { value, version: version + 1 };
+      return { key, version: version + 1 };
+    },
+  };
+  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => data, now: () => new Date('2026-01-03T02:05:00Z') });
+  const next = { ...current, programme: 'ROBOKIT Lv2', startedOn: '2026-01-03',
+    history: [{ programme: 'ROBOKIT Lv1', endedOn: '2026-01-03' }] };
+  async function save() {
+    let response;
+    await router.handle({ method: 'PUT', authenticatedUser: { email: 'editor@example.test' } }, {},
+      new URL('/workspace/edits/student-pathways', 'http://example.test'),
+      async () => ({ value: [next], expected_version: 1 }), (_, status, value) => { response = { status, value }; });
+    return response;
+  }
+  await assert.rejects(save(), /完成 level 1 考試/);
+  data.progressLogs[0].rows[0].values.Comment = '完成 level 1 考試';
+  assert.equal((await save()).status, 200);
+});
+
 test('does not upgrade to an invalid robot pathway', () => {
   const lib = structuredClone(libraries);
   lib.robots.push({ 'Programme Name': 'AIKIRO Lv1 additional', 'Robot name': '' });

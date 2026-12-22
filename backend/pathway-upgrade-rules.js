@@ -87,4 +87,4 @@ function nextCodingProgramme(programme, curriculum, finishedLevel) {
   return destinationRows.length && destinationRows.every((row) => levelNumber(row.Level) !== null) ? destination : null;
 }
 
-module.exports = { nextRobotProgramme, sameRobotProgramme, isRobotComplete, nextCodingProgramme };
+module.exports = { robotProgramme, nextRobotProgramme, sameRobotProgramme, isRobotComplete, nextCodingProgramme };

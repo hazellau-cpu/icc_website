@@ -1213,6 +1213,10 @@ nav button:hover, nav button.active { background: rgba(99,240,214,.1); border-co
 .data-table td { vertical-align: middle; }
 .data-table td:first-child { min-width: 185px; }
 .today-student-section { margin-top: 18px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.exam-reminders { border-color: #d3a13a; background: #fff8e6; color: #604507; }
+.exam-reminders p { margin: 8px 0; }
+.exam-reminders ul { margin: 8px 0 0; padding-left: 20px; }
+.exam-reminders .student-link { color: inherit; text-decoration: underline; }
 .today-panel, .today-student-section, .today-table-wrap { min-width: 0; max-width: 100%; }
 .today-student-section .section-header { margin: 0 0 10px; }
 .today-student-section .data-table { table-layout: fixed; }

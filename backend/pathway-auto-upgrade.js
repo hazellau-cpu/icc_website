@@ -1,5 +1,5 @@
 const pathways = require('../local-pathways');
-const { nextRobotProgramme, sameRobotProgramme, isRobotComplete, nextCodingProgramme } = require('./pathway-upgrade-rules');
+const { robotProgramme, nextRobotProgramme, sameRobotProgramme, isRobotComplete, nextCodingProgramme } = require('./pathway-upgrade-rules');
 
 const id = (value) => String(value || '').trim().toUpperCase();
 
@@ -12,6 +12,40 @@ function hongKongTime(now = new Date()) {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
 }
 
+function completedRobotProgress(workspace, libraries, student) {
+  const template = libraries.robots.filter((row) => sameRobotProgramme(row['Programme Name'], student.program));
+  const progress = workspace.robotProgress.filter((row) => id(row.studentId) === id(student.studentId));
+  return progress.every((row) => typeof row.Robot === 'string' && row.Robot.trim()
+    && row.Status === 'Done' && !row.conflict && !row.starterStatusIssue)
+    && isRobotComplete(student.program, template, progress) ? progress : null;
+}
+
+function robokitExamStatus(workspace, libraries, records, student, now = new Date()) {
+  const programme = robotProgramme(student.program);
+  if (!programme || programme.kit !== 'ROBOKIT') return null;
+  const completed = !student.starterProgrammeIssue && Boolean(completedRobotProgress(workspace, libraries, student));
+  const pathway = pathways.find(records, 'Robot', student.studentId);
+  const repeatedLevel = pathway?.history.some((entry) => sameRobotProgramme(entry.programme, student.program));
+  const { date: today, time: currentTime } = hongKongTime(now);
+  const marker = new RegExp(`完成\\s*level\\s*${programme.level}\\s*考試`, 'i');
+  const passed = workspace.robotLessons.some((lesson) => {
+    const row = lesson.sourceRow || {};
+    const date = String(row.Date || '');
+    const parsedDate = new Date(`${date}T00:00:00Z`);
+    const lessonKit = String(row['Course Type'] || '').trim().match(/^(AIKIRO|ROBOKIT|UARO|AIROBO)\b/i)?.[1]?.toUpperCase();
+    if (id(lesson.studentId) !== id(student.studentId) || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || date > today
+      || (date === today && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row['Start Time']) && row['Start Time'] > currentTime)
+      || (lessonKit && lessonKit !== 'ROBOKIT')
+      || (repeatedLevel && !pathways.afterPathwayChange(date, pathway, row['Start Time']))) return false;
+    const comment = String(row.Comment || '');
+    if (/(未通過|未通过|不合格|不通過|不通过|failed|not\s+pass)/i.test(comment)) return false;
+    return comment.split(/[，。！？；、,.!?;\n]/).some((part) =>
+      marker.test(part) && !/(未|無|无|沒|没|不會|不会|將|将|下次|下週|下周|準備|准备|計劃|计划)/i.test(part));
+  });
+  return { level: programme.level, completed, passed };
+}
+
 function planUpgrades(workspace, libraries, records, now = new Date()) {
   const when = hongKongTime(now);
   const result = [];
@@ -20,15 +54,13 @@ function planUpgrades(workspace, libraries, records, now = new Date()) {
     const programme = student.program;
     const destination = nextRobotProgramme(programme, programmes);
     if (!destination || student.starterProgrammeIssue) continue;
-    const template = libraries.robots.filter((row) => sameRobotProgramme(row['Programme Name'], programme));
     const nextTemplate = libraries.robots.filter((row) => sameRobotProgramme(row['Programme Name'], destination));
     const nextKeys = nextTemplate.map((row) => typeof row['Robot name'] === 'string'
       ? pathways.robotNameKey(row['Robot name'], destination) : '');
     if (!nextKeys.length || nextKeys.some((key) => !key) || new Set(nextKeys).size !== nextKeys.length) continue;
-    const progress = workspace.robotProgress.filter((row) => id(row.studentId) === id(student.studentId));
-    if (!progress.every((row) => typeof row.Robot === 'string' && row.Robot.trim()
-      && row.Status === 'Done' && !row.conflict && !row.starterStatusIssue)
-      || !isRobotComplete(programme, template, progress)) continue;
+    const progress = completedRobotProgress(workspace, libraries, student);
+    if (!progress || (robotProgramme(programme)?.kit === 'ROBOKIT'
+      && !robokitExamStatus(workspace, libraries, records, student, now).passed)) continue;
     result.push({ courseType: 'Robot', studentId: student.studentId, previousProgramme: programme,
       programme: destination, ...when,
       completedRobots: progress.map((row) => ({ robot: row.Robot, status: row.Status })) });
@@ -68,4 +100,4 @@ function applyUpgrades(records, upgrades) {
   return result;
 }
 
-module.exports = { planUpgrades, applyUpgrades, hongKongTime };
+module.exports = { planUpgrades, applyUpgrades, hongKongTime, robokitExamStatus };

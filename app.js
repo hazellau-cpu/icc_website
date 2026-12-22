@@ -12,7 +12,7 @@ const tools = [];
 const state = {
   files: [], robotStudents: [], codingStudents: [], codingProgress: [], borrowings: [],
   componentItems: [], robotProgress: [], robotProgressHistory: [], starterRobotHistory: [], robotPathwayReviews: [], robotProgressReviews: [], localRobotProgressRemovals: [], codingLessons: [], robotLessons: [], mathLessons: [], curriculum: [], mathStudents: [], starterProgress: [],
-  componentLibrary: [], inventory: [], centerInventory: [], robotPrograms: [], robots: [], reminders: [], dailyLessonDrafts: [], dailyLessonFinalizations: [],
+  componentLibrary: [], inventory: [], centerInventory: [], robotPrograms: [], robots: [], reminders: [], robotExamReminders: [], dailyLessonDrafts: [], dailyLessonFinalizations: [],
 };
 let activeView = 'Robot Students';
 let selectedStudent = '';
@@ -1340,6 +1340,16 @@ function resetToDemoUsageData() {
   services?.BorrowingService.hydrateFromState(state);
 }
 
+function robotExamRemindersMarkup() {
+  if (!state.robotExamReminders.length) return '';
+  const rows = state.robotExamReminders.map((exam) => {
+    const index = state.robotStudents.findIndex((student) => student.studentId === exam.studentId);
+    const student = index < 0 ? text(exam.name) : `<button class="student-link" data-profile="${index}">${text(exam.name)}</button>`;
+    return `<li>${student} · ${text(exam.programme)}</li>`;
+  });
+  return `<section class="today-student-section exam-reminders" role="status"><h2>ROBOKIT exams needed</h2><p>These students finished their robots and need their level exam. Record the result in the lesson comment as “完成 level 1 考試”, using the student’s level number.</p><ul>${rows.join('')}</ul></section>`;
+}
+
 function renderTodaysStudents() {
   const rows = todayLessonRows();
   const sortedRows = [...rows].sort((a, b) => a.name.localeCompare(b.name));
@@ -1359,9 +1369,10 @@ function renderTodaysStudents() {
     ? `Google Calendar · ${calendarState.date} · ${calendarState.events.length} events · ${unmatched.length} need review`
     : calendarState.status === 'loading' ? 'Google Calendar is loading.' : `Google Calendar is unavailable or out of date. ${calendarState.error || 'Refresh the calendar.'}`;
   const unmatchedMarkup = unmatched.length ? `<section class="today-student-section"><h2>Calendar events needing review</h2>${table(['Time', 'Event', 'Student ID', 'Course', 'Reason'], unmatched.map((event) => [text(window.ICCLocalCalendar.timeLabel(event)), text(event.title || 'Untitled event'), text(event.studentId || '—'), text(event.course || '—'), text(event.reason)]))}</section>` : '';
+  const examMarkup = robotExamRemindersMarkup();
   content.innerHTML = header("Today's Students", 'Daily workload for students with a lesson scheduled today.', calendarEnabled ? button('Refresh calendar', 'refresh-calendar', 'mini-button') : '') + `<div class="demo-banner">${calendarEnabled ? text(calendarNotice) : `Today's Date · ${today()}`}</div>
     <div class="today-panel">
-      <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${unmatchedMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
+      <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${examMarkup}${unmatchedMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
   document.querySelectorAll('#conversionProgramme, #conversionStart, #conversionEnd').forEach((control) => control.oninput = control.onchange = () => {
     todayConversion.programme = document.querySelector('#conversionProgramme').value;
     todayConversion.start = document.querySelector('#conversionStart').value;
@@ -1479,7 +1490,7 @@ function renderStudents() {
   const programmeWarning = ambiguousProgrammes
     ? `<div class="notion-note" role="status">${ambiguousProgrammes} Robot students appear on multiple starter programme tabs and need review.</div>`
     : '';
-  content.innerHTML = header('Robot Students', 'Tutor control center for every robot student and current kit status.') + `<div class="dashboard-strip"><div><strong>${state.robotStudents.length}</strong><span>Robot students</span></div></div>${programmeWarning}<div class="robot-student-groups">${sections}</div>`;
+  content.innerHTML = header('Robot Students', 'Tutor control center for every robot student and current kit status.') + `<div class="dashboard-strip"><div><strong>${state.robotStudents.length}</strong><span>Robot students</span></div></div>${robotExamRemindersMarkup()}${programmeWarning}<div class="robot-student-groups">${sections}</div>`;
 }
 
 function renderStudentChecklist() {
@@ -1509,6 +1520,7 @@ function renderStudentProfile() {
   const checklist = state.componentItems.filter((row) => belongsToStudent(row, student));
   const currentRobot = nextRobotForStudent(student) === 'Not assigned' ? '—' : nextRobotForStudent(student);
   const completedRobots = programmeProgress.filter((row) => String(row.Status).toLowerCase() === 'done').length;
+  const examReminder = state.robotExamReminders.find((item) => item.studentId === student.studentId);
   const totalRobots = Math.max(1, programmeProgress.length);
   const carryStatus = getCarryStatus(student);
   const lessons = robotLessonDates(student);
@@ -1563,6 +1575,7 @@ function renderStudentProfile() {
           <div class="summary-item"><span>Next Lesson</span>${nextLessonMarkup(lessons.next)}</div>
         </div>
       </div>
+      ${examReminder ? `<div class="exam-reminders today-student-section" role="status"><strong>Level ${text(examReminder.level)} exam needed</strong><p>All robots are finished. Record “完成 level ${text(examReminder.level)} 考試” in the lesson comment after the exam is passed.</p></div>` : ''}
       <div class="journey-layout">
         <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${student.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : student.trackerOverride && pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Earlier lessons are matched to this pathway only when their robots can be identified unambiguously.</p>' : pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
           ${journeySteps.length ? journeySteps.map(({ row, label }, index) => `<div class="journey-step ${label}"><span class="journey-icon">${label === 'completed' ? icon('check') : label === 'current' ? icon('bot') : icon('clock')}</span><div><strong>${text(normalizeRobotName(row.Robot) || 'Robot')}</strong><small>${row.Status === 'Unknown' ? 'Status unknown' : label === 'completed' ? 'Completed' : label === 'current' ? 'Current robot' : 'Upcoming'}</small></div><button class="status-button" data-progress="${index}" ${row.conflict ? 'disabled title="Multiple saved records need review"' : localLiveSheetsEnabled || liveSheetsMode || pathwayFor(student, 'Robot')?.startedOn || row.reviewedProgress ? 'disabled title="Progress is read-only"' : ''}>${text(row.Status || 'Not started')}</button></div>`).join('') : '<div class="empty-state">No robot learning path is available yet.</div>'}

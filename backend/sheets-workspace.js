@@ -3,8 +3,8 @@ const { merge: mergeLiveSheets } = require('../local-live-sheets');
 const pathways = require('../local-pathways');
 const { sheetsForWorkspace } = require('./google-sheets');
 const { STATE_KEYS, WorkspaceConflictError } = require('./sheets-workspace-store');
-const { planUpgrades, applyUpgrades, hongKongTime } = require('./pathway-auto-upgrade');
-const { nextRobotProgramme, sameRobotProgramme } = require('./pathway-upgrade-rules');
+const { planUpgrades, applyUpgrades, hongKongTime, robokitExamStatus } = require('./pathway-auto-upgrade');
+const { robotProgramme, nextRobotProgramme, sameRobotProgramme } = require('./pathway-upgrade-rules');
 
 const normalize = (value) => String(value || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 const studentId = (value) => String(value || '').trim().toUpperCase();
@@ -172,7 +172,13 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
     const [{ libraries, edits }, sheets, starter] = await Promise.all([store.read(), readSpreadsheet(), readStarter ? readStarter() : null]);
     const workspace = await applyDemographics(buildWorkspace(libraries, edits, sheets, starter), starter);
     const records = pathways.read({ getItem: () => JSON.stringify(arrayValue(edits, 'student-pathways')) });
-    const upgrades = planUpgrades(workspace, libraries, records, now());
+    const currentTime = now();
+    workspace.robotExamReminders = workspace.robotStudents.flatMap((student) => {
+      const exam = robokitExamStatus(workspace, libraries, records, student, currentTime);
+      return exam?.completed && !exam.passed
+        ? [{ studentId: student.studentId, name: student.name, programme: student.program, level: exam.level }] : [];
+    });
+    const upgrades = planUpgrades(workspace, libraries, records, currentTime);
     return { workspace, edits, records, upgrades };
   }
   async function bootstrap() {
@@ -187,6 +193,13 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
     return result.value;
   }
   const fail = (status, detail) => { const error = new Error(detail); error.statusCode = status; throw error; };
+  function checkRobotExam(workspace, records, student, destination) {
+    const current = robotProgramme(student.program);
+    const next = robotProgramme(destination);
+    if (current?.kit !== 'ROBOKIT' || next?.kit !== 'ROBOKIT' || next.level <= current.level) return;
+    const exam = robokitExamStatus(workspace, { robots: workspace.robots }, records, student, now());
+    if (!exam.completed || !exam.passed) fail(409, `Finish all robots and record "完成 level ${current.level} 考試" in a lesson comment before advancing.`);
+  }
   const jamesStorage = {
     async getStudent(id) {
       const workspace = await bootstrap();
@@ -258,6 +271,7 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
         send(response, 200, { version });
         return true;
       }
+      checkRobotExam(workspace, records, student, programme);
       const when = hongKongTime(now());
       const changed = Boolean(previous && !sameRobotProgramme(previous, programme));
       const history = [...(existing?.history || []), ...(changed ? [{ programme: previous, endedOn: when.date }] : [])];
@@ -288,12 +302,15 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
       if (key === 'student-pathways') {
         try { pathways.read({ getItem: () => JSON.stringify(body.value) }); }
         catch { fail(400, 'Invalid student pathways'); }
-        if (readStarter) {
-          const { edits } = await store.read();
-          const oldRobots = arrayValue(edits, key).filter((record) => record.courseType === 'Robot');
-          const newRobots = body.value.filter((record) => record.courseType === 'Robot');
-          if (JSON.stringify(oldRobots) !== JSON.stringify(newRobots)) {
-            fail(409, 'Robot programmes are managed by the starter Sheet.');
+        const { edits } = await store.read();
+        const oldRobots = arrayValue(edits, key).filter((record) => record.courseType === 'Robot');
+        const newRobots = body.value.filter((record) => record.courseType === 'Robot');
+        if (JSON.stringify(oldRobots) !== JSON.stringify(newRobots)) {
+          if (readStarter) fail(409, 'Robot programmes are managed by the starter Sheet.');
+          const { workspace, records } = await readWorkspace();
+          for (const record of newRobots) {
+            const student = workspace.robotStudents.find((item) => studentId(item.studentId) === studentId(record.studentId));
+            if (student) checkRobotExam(workspace, records, student, record.programme);
           }
         }
       }
