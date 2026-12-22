@@ -121,7 +121,7 @@ function createSheetsWorkspaceStore({ spreadsheetId, authClientProvider = null, 
   async function readRanges(ranges) {
     const url = new URL(`${baseUrl()}/values:batchGet`);
     ranges.forEach((range) => url.searchParams.append('ranges', range));
-    url.searchParams.set('valueRenderOption', 'UNFORMATTED_VALUE');
+    url.searchParams.set('valueRenderOption', 'FORMULA');
     const result = await request(url);
     if (!Array.isArray(result.valueRanges) || result.valueRanges.length !== ranges.length) {
       throw new Error('Dashboard spreadsheet response is incomplete');

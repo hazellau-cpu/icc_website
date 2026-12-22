@@ -10,6 +10,7 @@ function fixture() {
   const fetchImpl = async (input, options) => {
     const url = new URL(input);
     if (url.pathname.endsWith('/values:batchGet')) {
+      assert.equal(url.searchParams.get('valueRenderOption'), 'FORMULA');
       return { ok: true, json: async () => ({ valueRanges: url.searchParams.getAll('ranges').map((range) => ({
         values: structuredClone(sheets[range.split('!')[0]]),
       })) }) };
