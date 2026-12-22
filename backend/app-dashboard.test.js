@@ -1,0 +1,174 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const pathways = require('../local-pathways');
+
+function dashboard() {
+  const nodes = new Map();
+  function node(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      innerHTML: '', textContent: '', hidden: false, dataset: {}, listeners: {},
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      querySelector: () => null, querySelectorAll: () => [],
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    });
+    return nodes.get(selector);
+  }
+  const storage = () => {
+    const data = new Map();
+    return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: (key) => data.delete(key) };
+  };
+  const window = {
+    location: { hostname: 'localhost', origin: 'http://localhost' },
+    addEventListener() {}, setTimeout() {}, innerWidth: 1200, ICCLocalPathways: pathways,
+  };
+  const document = { querySelector: node, querySelectorAll: () => [], addEventListener() {} };
+  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date });
+  const source = fs.readFileSync(require.resolve('../app.js'), 'utf8').split('const workspaceData =')[0];
+  vm.runInContext(source, context);
+  return { run: (code) => vm.runInContext(code, context), content: node('#content') };
+}
+
+test('student matching uses course and IDs and refuses ambiguous legacy names', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1'}, {name:'Sam',studentId:'R2'}, {name:'Legacy'}];
+    state.codingStudents = [{name:'Sam',studentId:'R1'}];
+  `);
+  assert.equal(app.run(`resolveStudentRecord({studentId:'r2', name:'Sam'}, 'Robot').studentId`), 'R2');
+  assert.equal(app.run(`resolveStudentRecord({name:'Sam'}, 'Robot')`), null);
+  assert.equal(app.run(`resolveStudentRecord({studentId:'missing',name:'Sam'}, 'Robot')`), null);
+  assert.equal(app.run(`resolveStudentRecord({name:'Legacy'}, 'Robot').name`), 'Legacy');
+  assert.equal(app.run(`studentRecordMatches({studentId:'R1',courseType:'Coding'},state.robotStudents[0])`), false);
+  assert.equal(app.run(`studentRecordMatches({studentId:'R1',courseType:'Coding'},state.codingStudents[0])`), true);
+  app.run(`state.robotStudents.push({name:'Other',studentId:'R2'})`);
+  assert.equal(app.run(`resolveStudentRecord({studentId:'R2'}, 'Robot')`), null);
+});
+
+test('today rows, links and edits preserve student and course identities', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}, {name:'Sam',studentId:'R2',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.codingStudents = [{name:'Sam',studentId:'C1',course:'CS1',sourceRow:{}}];
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.robotLessons = [
+      {'Lesson time':today(),'Student name':'Sam',sourceRow:{'Student ID':'R1'}},
+      {'Lesson time':today(),'Student name':'Sam',sourceRow:{'Student ID':'R2'}},
+      {'Lesson time':today(),'Student name':'Sam',sourceRow:{}}
+    ];
+    state.codingLessons = [{'Lesson time':today(),'Student (Coding)':'Sam',sourceRow:{'Student ID':'C1'}}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',sourceRow:{'Student ID':'M1'}}];
+    renderTodaysStudents();
+  `);
+  assert.equal(app.run('renderedTodayRows.length'), 4);
+  assert.match(app.content.innerHTML, /1 scheduled lesson omitted/);
+  assert.match(app.content.innerHTML, /data-student-course="Math" data-student-id="M1"/);
+  app.run(`
+    renderStudentProfile = () => { window.opened = selectedRobotStudent()?.studentId; };
+    renderCodingProfile = (student) => { window.opened = student.studentId; };
+    renderMathProfile = (student) => { window.opened = student.studentId; };
+  `);
+  const click = app.content.listeners.click[0];
+  click({ target: { closest: () => ({ dataset: { studentId: 'R2', studentCourse: 'Robot' } }) } });
+  assert.equal(app.run('window.opened'), 'R2');
+  click({ target: { closest: () => ({ dataset: { studentId: 'M1', studentCourse: 'Math' } }) } });
+  assert.equal(app.run('window.opened'), 'M1');
+  const change = app.content.listeners.change[0];
+  change({ target: { dataset: { todayRow: '3', studentId: 'M1', studentCourse: 'Math' }, value: 'Math note',
+    matches: (selector) => selector === '[data-lesson-notes]' } });
+  assert.equal(app.run('state.mathLessons[0].Remarks'), 'Math note');
+  assert.equal(app.run('state.codingLessons[0].Remarks'), undefined);
+  assert.equal(app.run('state.dailyLessonDrafts[0].studentId'), 'M1');
+});
+
+test('robot regeneration preserves records belonging to another same-named student', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}, {name:'Sam',studentId:'R2',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.robotProgress = [{Student:'Sam',studentId:'R1',Robot:'One'}, {Student:'Sam',studentId:'R2',Robot:'Two'}, {Student:'Sam',Robot:'Legacy'}];
+    state.componentItems = [{student:'Sam',studentId:'R1',item:'One'}, {student:'Sam',studentId:'R2',item:'Two'}];
+    replaceStudentProgramme(state.robotStudents[0], 'AIKIRO Lv1');
+  `);
+  assert.equal(app.run(`state.robotProgress.some((row) => row.Robot === 'Two')`), true);
+  assert.equal(app.run(`state.robotProgress.some((row) => row.Robot === 'Legacy')`), true);
+  assert.equal(app.run(`state.componentItems.some((row) => row.studentId === 'R2')`), true);
+});
+
+test('legacy drafts migrate only when the name is unambiguous in the course', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Alex',studentId:'R1',sourceRow:{}}];
+    const row = {type:'Robot',name:'Alex',student:state.robotStudents[0]};
+    state.dailyLessonDrafts = [{key:today()+'|Robot|Alex',courseType:'Robot',studentName:'Alex',quickNotes:'Legacy'}];
+    window.before = findDailyLessonRecord(state.dailyLessonDrafts, row)?.quickNotes;
+    saveDailyLessonDraft(row, {carryStatus:'Take Robot Home'});
+    window.migrated = state.dailyLessonDrafts;
+  `);
+  assert.equal(app.run('window.before'), 'Legacy');
+  assert.equal(app.run('window.migrated.length'), 1);
+  assert.equal(app.run('window.migrated[0].quickNotes'), 'Legacy');
+  assert.equal(app.run('window.migrated[0].studentId'), 'R1');
+  app.run(`
+    state.robotStudents.push({name:'Alex',studentId:'R2'});
+    state.dailyLessonDrafts = [{key:today()+'|Robot|Alex',courseType:'Robot',studentName:'Alex',quickNotes:'Ambiguous'}];
+  `);
+  assert.equal(app.run(`findDailyLessonRecord(state.dailyLessonDrafts, {type:'Robot',name:'Alex',student:state.robotStudents[0]})`), null);
+});
+
+test('duplicate daily lesson keys do not share drafts or accept edits', () => {
+  const app = dashboard();
+  app.run(`
+    state.mathStudents = [{name:'Alex',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.mathLessons = [
+      {'Lesson time':today(),'Student (Math)':'Alex',Remarks:'First',studentId:'M1'},
+      {'Lesson time':today(),'Student (Math)':'Alex',Remarks:'Second',studentId:'M1'}
+    ];
+    state.dailyLessonDrafts = [{key:today()+'|Math|M1',courseType:'Math',studentId:'M1',quickNotes:'Old draft'}];
+    renderTodaysStudents();
+  `);
+  assert.match(app.content.innerHTML, /edits and finalization are disabled/);
+  assert.equal(app.run('renderedTodayRows[0].notes'), 'First');
+  assert.equal(app.run('renderedTodayRows[1].notes'), 'Second');
+  assert.equal(app.run(`todayRowFromDataset({todayRow:'0',studentId:'M1',studentCourse:'Math'})`), null);
+});
+
+test('exam reminders require a unique, nonempty ID', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1'}, {name:'Sam',studentId:'R2'}, {name:'Legacy'}];
+    state.robotExamReminders = [{name:'Sam',studentId:'R2',programme:'P'}, {name:'Legacy',programme:'P'}];
+    window.reminders = robotExamRemindersMarkup();
+  `);
+  assert.match(app.run('window.reminders'), /data-student-id="R2"/);
+  assert.match(app.run('window.reminders'), /Legacy \(student ID needs review\)/);
+});
+
+test('robot profile distinguishes inferred completions from explicit completion', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Alex',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.robotProgress = [
+      {Student:'Alex',studentId:'R1',Robot:'First',Status:'Done',inferredCompletion:{date:'2026-12-01',time:'10:00'}},
+      {Student:'Alex',studentId:'R1',Robot:'Second',Status:'Done'}
+    ];
+    state.componentItems = [{student:'Alex',studentId:'R1',item:'Part'}];
+    selectStudent(state.robotStudents[0], 'Robot');
+    renderStudentProfile();
+  `);
+  assert.match(app.content.innerHTML, /Completed \(inferred from a later lesson on 2026-12-01 at 10:00; not explicitly recorded\)/);
+  assert.match(app.content.innerHTML, /Second<\/strong><small>Completed<\/small>/);
+});
+
+test('a later explicit robot lesson supersedes an inferred completion label', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Alex',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.robotProgressReviews = [{studentId:'R1',programme:'AIKIRO Lv1',robot:'First',status:'Done',reviewedOn:'2026-11-29'}];
+    state.robotLessons = [{'Student name':'Alex',studentId:'R1',sourceRow:{Date:'2026-12-02','Start Time':'10:00','Robot Name':'First','Progress Status':'Done'}}];
+    window.reviewed = reviewedProgrammeRobotProgress(state.robotStudents[0], [{Robot:'First',Status:'Done',inferredCompletion:{date:'2026-12-01',time:'10:00'}}]);
+  `);
+  assert.equal(app.run('window.reviewed[0].Status'), 'Done');
+  assert.equal(app.run('window.reviewed[0].inferredCompletion'), undefined);
+});

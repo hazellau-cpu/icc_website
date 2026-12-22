@@ -24,7 +24,7 @@ const sheetData = {
 };
 const path = { courseType: 'Robot', studentId: 'A', programme: 'AIKIRO Lv1', startedOn: null, history: [] };
 
-function fixture() {
+function fixture(source = sheetData) {
   let edits = { 'student-pathways': { value: [path], version: 1 } };
   const store = {
     async read() { return { libraries, edits: structuredClone(edits) }; },
@@ -34,7 +34,7 @@ function fixture() {
       return { key, version: version + 1 };
     },
   };
-  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => sheetData });
+  const router = createSheetsWorkspaceRouter({ store, readSpreadsheet: async () => source });
   async function call(method, route, body) {
     let response;
     const handled = await router.handle(
@@ -514,6 +514,18 @@ test('rejects invalid borrowing and stale workspace edits', async () => {
   const { call } = fixture();
   await assert.rejects(call('POST', '/borrowings', { borrower: 'Student A', item: 'Wheel', sourceRow: { Kit: 'AIKIRO', Quantity: '0' } }), /positive quantity/);
   await assert.rejects(call('PUT', '/workspace/edits/student-pathways', { expected_version: 0, value: [path] }), WorkspaceConflictError);
+});
+
+test('uses student IDs to disambiguate borrowers and rejects invalid identities', async () => {
+  const source = structuredClone(sheetData);
+  source.students.push({ values: { 'Student ID': 'C', Name: 'Student A', 'Course type': 'AIKIRO', 'Paid Status': 'Paid' } });
+  const { call } = fixture(source);
+  const borrowing = { borrower: 'Student A', item: 'Wheel', sourceRow: { Kit: 'AIKIRO', Quantity: '1', 'Borrowed on': '2026-01-01' } };
+  const created = await call('POST', '/borrowings', { ...borrowing, studentId: ' c ' });
+  assert.equal(created.value.studentId, 'C');
+  await assert.rejects(call('POST', '/borrowings', borrowing), /Select one student/);
+  await assert.rejects(call('POST', '/borrowings', { ...borrowing, studentId: 'missing' }), /Select one student/);
+  await assert.rejects(call('POST', '/borrowings', { ...borrowing, studentId: '' }), /Select one student/);
 });
 
 test('preserves accepted robot reviews and lets later lessons take precedence', () => {

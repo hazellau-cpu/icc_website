@@ -404,7 +404,11 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
     if (method === 'POST' && path === '/borrowings') {
       const body = await readJson(request);
       const workspace = await bootstrap();
-      const matches = workspace.robotStudents.filter((student) => student.name === body?.borrower);
+      const hasStudentId = body && Object.hasOwn(body, 'studentId');
+      const requestedId = typeof body?.studentId === 'string' ? studentId(body.studentId) : '';
+      const matches = hasStudentId
+        ? workspace.robotStudents.filter((student) => requestedId && studentId(student.studentId) === requestedId)
+        : workspace.robotStudents.filter((student) => student.name === body?.borrower);
       const components = workspace.inventory.filter((item) => item.Component === body?.item
         && normalize(item.Kit).replace(/^urao$/, 'uaro') === normalize(body?.sourceRow?.Kit).replace(/^urao$/, 'uaro'));
       const quantity = Number(body?.sourceRow?.Quantity ?? body?.quantity);

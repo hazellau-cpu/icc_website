@@ -15,7 +15,8 @@ const state = {
   componentLibrary: [], inventory: [], centerInventory: [], robotPrograms: [], robots: [], reminders: [], robotExamReminders: [], dailyLessonDrafts: [], dailyLessonFinalizations: [],
 };
 let activeView = 'Robot Students';
-let selectedStudent = '';
+let selectedStudent = null;
+let renderedTodayRows = [];
 let componentPage = 1;
 const componentPageSize = 25;
 let progressFinishDates = {};
@@ -294,10 +295,12 @@ const save = (key, value) => {
 };
 function mergeSharedStudentEdits(current, saved) {
   const identity = (student) => String(student.jamesStudentId || student.jamesData?.['Student ID'] || student.studentId || student.sourceRow?.['Student ID'] || '').trim().toUpperCase();
-  const savedById = new Map(saved.map((student) => [identity(student), student]).filter(([id]) => id));
   return current.map((student) => {
-    const previous = savedById.get(identity(student));
-    if (!previous) return student;
+    const id = identity(student);
+    if (!id || current.filter((entry) => identity(entry) === id).length !== 1) return student;
+    const matches = saved.filter((entry) => identity(entry) === id);
+    if (matches.length !== 1) return student;
+    const previous = matches[0];
     return {
       ...student,
       ...(previous.carryStatus !== undefined ? { carryStatus: previous.carryStatus } : {}),
@@ -337,7 +340,7 @@ function pathwayFor(student, courseType = student?.studentType) {
   if ((!localWorkspaceAllowed && !sheetsWorkspaceMode) || !student || !courseType || !student.studentId) return null;
   if (state.starterProgressSource && courseType === 'Robot' && !student.autoPromoted && !student.trackerOverride) return null;
   const saved = window.ICCLocalPathways.find(localPathways, courseType, student.studentId);
-  const review = localWorkspaceAllowed && courseType === 'Robot' ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
+  const review = localWorkspaceAllowed && courseType === 'Robot' && student.studentId ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
   return window.ICCLocalPathways.reviewedRobotPathway(saved, review);
 }
 function pathwayEditorButton(student, courseType) {
@@ -486,37 +489,81 @@ function jamesStudentIdOf(record) {
     || '').trim();
 }
 function studentRecordIdentifiers(record) {
+  if (!record) return [];
   return [...new Set([
     record.studentId,
     record['Student ID'],
     record.sourceRow?.['Student ID'],
     record.jamesStudentId,
     record.jamesData?.['Student ID'],
+    record['James Student ID'],
+    record.sourceRow?.['James Student ID'],
     typeof record.sourceId === 'string' && !/[/:]/.test(record.sourceId) ? record.sourceId : '',
   ].map((value) => String(value || '').trim().toUpperCase()).filter(Boolean))];
 }
-function studentRecordMatches(row, student) {
-  if (!row || !student) return false;
-  const rowIds = studentRecordIdentifiers(row);
-  const studentIds = studentRecordIdentifiers(student);
-  if (rowIds.some((id) => studentIds.includes(id))) return true;
-
+function studentsForCourse(course) {
+  return course === 'Robot' ? state.robotStudents : course === 'Coding' ? state.codingStudents : course === 'Math' ? state.mathStudents : [];
+}
+function studentCourse(student) {
+  return ['Robot', 'Coding', 'Math'].find((course) => studentsForCourse(course).includes(student)) || '';
+}
+function studentNameKey(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+function recordStudentName(row) {
   const source = row.sourceRow || {};
-  const name = [row.name, typeof row.student === 'string' ? row.student : '', row.borrower, row.Student,
+  return [row.name, row.studentName, typeof row.student === 'string' ? row.student : '', row.borrower, row.Student,
     row['Student (linked)'], row['Student name'], row['Student (Coding)'], row['Student (Math)'],
     source.Student, source['Student Name'], source.Name, source['Student (linked)'], source['Student (Coding)'], source['Student (Math)']]
-    .map((value) => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase())
-    .find(Boolean);
-  return Boolean(name && name === String(student.name || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase()
-    && (!rowIds.length || !studentIds.length));
+    .map(studentNameKey).find(Boolean) || '';
+}
+function resolveStudentRecord(row, course) {
+  if (!row) return null;
+  const recordCourse = row.courseType || row.sourceRow?.['Course Type'];
+  if (['Robot', 'Coding', 'Math'].includes(recordCourse) && recordCourse !== course) return null;
+  const students = studentsForCourse(course);
+  const ids = studentRecordIdentifiers(row);
+  const idMatches = ids.length ? students.filter((student) => studentRecordIdentifiers(student).some((id) => ids.includes(id))) : [];
+  if (idMatches.length) return idMatches.length === 1 ? idMatches[0] : null;
+  const name = recordStudentName(row);
+  const names = name ? students.filter((student) => studentNameKey(student.name) === name) : [];
+  if (names.length !== 1) return null;
+  return ids.length && studentRecordIdentifiers(names[0]).length ? null : names[0];
+}
+function studentReference(student, course) {
+  if (!student || !studentsForCourse(course).includes(student)) return null;
+  const ids = studentRecordIdentifiers(student);
+  const reference = ids.length ? { studentId: ids[0] } : { name: student.name };
+  return resolveStudentRecord(reference, course) === student ? reference : null;
+}
+function studentAttributes(student, course) {
+  const reference = studentReference(student, course);
+  if (!reference) return '';
+  return ` data-student-course="${course}"${reference.studentId ? ` data-student-id="${escapeHtml(reference.studentId)}"` : ` data-student-name="${escapeHtml(reference.name)}"`}`;
+}
+function studentFromDataset(dataset) {
+  return resolveStudentRecord({ studentId: dataset.studentId, name: dataset.studentName }, dataset.studentCourse);
+}
+function selectedRobotStudent() {
+  return selectedStudent?.course === 'Robot' ? resolveStudentRecord(selectedStudent.reference, 'Robot') : null;
+}
+function selectStudent(student, course) {
+  const reference = studentReference(student, course);
+  selectedStudent = reference ? { course, reference } : null;
+  return Boolean(reference);
+}
+function studentRecordMatches(row, student) {
+  if (!row || !student) return false;
+  const course = studentCourse(student);
+  const recordCourse = row.courseType || row.sourceRow?.['Course Type'];
+  if (['Robot', 'Coding', 'Math'].includes(recordCourse) && recordCourse !== course) return false;
+  return Boolean(course && resolveStudentRecord(row, course) === student);
 }
 function belongsToStudent(row, student) {
   return studentRecordMatches(row, student);
 }
 function starterProgressMatches(record, student) {
-  const recordId = jamesStudentIdOf(record).toUpperCase();
-  const studentId = jamesStudentIdOf(student).toUpperCase();
-  return recordId && studentId ? recordId === studentId : studentRecordMatches(record, student);
+  return studentRecordMatches(record, student);
 }
 function starterProgressRecords(student, courseType) {
   return state.starterProgress.filter((record) => record.courseType === courseType && starterProgressMatches(record, student))
@@ -621,7 +668,7 @@ function importStarterProgressRows(rows) {
     const students = studentGroups[courseType];
     if (!students) { errors.push(`Row ${row.rowNumber}: Course Type must be Robot, Coding, or Math.`); return; }
     const canonicalStudentId = String(row.jamesStudentId || row.studentId).trim().toUpperCase();
-    const student = students.find((item) => jamesStudentIdOf(item).toUpperCase() === canonicalStudentId);
+    const student = canonicalStudentId ? resolveStudentRecord({ studentId: canonicalStudentId }, courseType) : null;
     if (!student) { errors.push(`Row ${row.rowNumber}: no ${courseType} student matches Student ID “${row.jamesStudentId || row.studentId}”.`); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) || Number.isNaN(Date.parse(`${row.date}T00:00:00`))) {
       errors.push(`Row ${row.rowNumber}: Date must use YYYY-MM-DD.`);
@@ -752,7 +799,7 @@ function renderNav() {
   if (toolNav) toolNav.innerHTML = tools.map((tool) => `<button data-view="${tool.name}"><span class="nav-icon">${tool.icon}</span>${tool.name}</button>`).join('');
   document.querySelectorAll('#nav button').forEach((item) => {
     item.classList.toggle('active', item.dataset.view === activeView);
-    item.onclick = () => { activeView = item.dataset.view; selectedStudent = ''; render(); if (window.innerWidth <= 760) document.querySelector('.sidebar')?.classList.remove('open'); };
+    item.onclick = () => { activeView = item.dataset.view; selectedStudent = null; render(); if (window.innerWidth <= 760) document.querySelector('.sidebar')?.classList.remove('open'); };
   });
 }
 
@@ -834,7 +881,7 @@ function programmeTemplate(student) {
   const normalized = programme.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const robotLibrary = state.robots.length ? state.robots : services?.LibraryService.getRobotLibrary?.() || [];
   const template = robotLibrary.filter((row) => String(row['Programme Name'] || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() === normalized).sort((left, right) => Number(left.Sequence || 0) - Number(right.Sequence || 0));
-  const review = localWorkspaceAllowed ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId
+  const review = localWorkspaceAllowed && student.studentId ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId
     && String(item.programme).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() === normalized) : null;
   const robotSequence = window.ICCLocalPathways.reviewedRobotSequence(template, pathwayFor(student, 'Robot'), review);
   const coding = /^(cs\d+|codemonkey|code\s*combat)/i.test(programme);
@@ -859,7 +906,7 @@ function robotPathReconciliation(student) {
 }
 
 function reviewedProgrammeRobotProgress(student, rows) {
-  const reviews = state.robotProgressReviews.filter((review) => review.studentId === student.studentId);
+  const reviews = student.studentId ? state.robotProgressReviews.filter((review) => review.studentId === student.studentId) : [];
   if (!reviews.length) return rows;
   const lessons = state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student)).map((lesson) => {
     const source = lesson.sourceRow || {};
@@ -869,7 +916,17 @@ function reviewedProgrammeRobotProgress(student, rows) {
       status: /^(finished|done|completed)$/.test(status) ? 'Done' : /^(in progress|ongoing)$/.test(status) ? 'In progress' : /^(not started|unfinished)$/.test(status) ? 'Not started' : '',
     };
   });
-  return window.ICCLocalPathways.applyRobotReviews(rows, reviews, studentProgramme(student), lessons);
+  return window.ICCLocalPathways.applyRobotReviews(rows, reviews, studentProgramme(student), lessons).map((row) => {
+    if (!row.inferredCompletion) return row;
+    const inferredAt = `${row.inferredCompletion.date} ${row.inferredCompletion.time || ''}`;
+    const key = window.ICCLocalPathways.robotNameKey(row.Robot, studentProgramme(student));
+    const laterExplicit = lessons.some((lesson) => lesson.status
+      && window.ICCLocalPathways.robotNameKey(lesson.robot, studentProgramme(student)) === key
+      && `${lesson.date} ${lesson.time || ''}` > inferredAt);
+    if (!row.reviewedProgress && !laterExplicit) return row;
+    const { inferredCompletion, ...explicit } = row;
+    return explicit;
+  });
 }
 
 function programmeRobotProgress(student) {
@@ -933,7 +990,7 @@ function nextRobotForStudent(student) {
   if (state.starterProgressSource && !progress.length) return 'Not assigned';
   if (progress.length && progress.every((row) => row.Status === 'Done')) return 'Completed';
   const template = programmeTemplate(student);
-  const review = localWorkspaceAllowed ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
+  const review = localWorkspaceAllowed && student.studentId ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
   if (window.ICCLocalPathways.reviewedRobotSequence([], pathwayFor(student, 'Robot'), review).length) {
     const ongoing = progress.find((row) => row.Status === 'In progress');
     if (ongoing) return normalizeRobotName(ongoing.Robot);
@@ -1081,18 +1138,25 @@ function refreshLocalCalendar() {
 }
 
 function dailyLessonKey(row) {
-  return `${calendarEnabled ? calendarToday() : today()}|${row.type}|${row.student.studentId || row.name}${row.calendarEventId ? `|${row.calendarEventId}` : ''}`;
+  return `${calendarEnabled ? calendarToday() : today()}|${row.type}|${row.student.studentId || jamesStudentIdOf(row.student) || row.name}${row.calendarEventId ? `|${row.calendarEventId}` : ''}`;
 }
 
 function findDailyLessonRecord(records, row) {
-  return records.find((record) => record.key === dailyLessonKey(row));
+  const key = dailyLessonKey(row);
+  const exact = records.filter((record) => record.key === key);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const legacyKey = `${calendarEnabled ? calendarToday() : today()}|${row.type}|${row.name}${row.calendarEventId ? `|${row.calendarEventId}` : ''}`;
+  if (studentsForCourse(row.type).filter((student) => studentNameKey(student.name) === studentNameKey(row.name)).length !== 1) return null;
+  const legacy = records.filter((record) => record.key === legacyKey && !studentRecordIdentifiers(record).length
+    && (!record.courseType || record.courseType === row.type));
+  return legacy.length === 1 ? legacy[0] : null;
 }
 
 function saveDailyLessonDraft(row, changes) {
   const key = dailyLessonKey(row);
-  const previous = state.dailyLessonDrafts.find((record) => record.key === key) || {};
-  const record = { ...previous, ...changes, key, date: calendarEnabled ? calendarToday() : today(), studentId: row.student.studentId || '', studentName: row.name, courseType: row.type, updatedAt: new Date().toISOString() };
-  state.dailyLessonDrafts = [...state.dailyLessonDrafts.filter((item) => item.key !== key), record];
+  const previous = findDailyLessonRecord(state.dailyLessonDrafts, row) || {};
+  const record = { ...previous, ...changes, key, date: calendarEnabled ? calendarToday() : today(), studentId: jamesStudentIdOf(row.student), studentName: row.name, courseType: row.type, updatedAt: new Date().toISOString() };
+  state.dailyLessonDrafts = [...state.dailyLessonDrafts.filter((item) => item !== previous && item.key !== key), record];
   save('daily-lesson-drafts', state.dailyLessonDrafts);
 }
 
@@ -1190,9 +1254,10 @@ function latestMathTopic(student) {
 
 function finalizeToday() {
   const finalizedAt = new Date().toISOString();
-  const finalRecords = todayLessonRows().map((row) => {
+  const rows = todayLessonRows();
+  const finalRecords = rows.filter((row) => dailyLessonEditable(row, rows)).map((row) => {
     const draft = findDailyLessonRecord(state.dailyLessonDrafts, row) || {};
-    return { key: dailyLessonKey(row), date: calendarEnabled ? calendarToday() : today(), studentId: row.student.studentId || '', studentName: row.name, courseType: row.type, lessonTime: row.lessonTime, tutor: row.tutor || '', startingLevel: draft.startingLevel ?? row.startingLevel ?? '', endingLevel: draft.endingLevel ?? row.endingLevel ?? '', learntTopic: draft.learntTopic ?? row.learntTopic ?? '', quickNotes: draft.quickNotes ?? row.notes ?? '', carryStatus: row.type === 'Robot' ? (draft.carryStatus ?? row.carryStatus ?? '') : '', finalizedAt };
+    return { key: dailyLessonKey(row), date: calendarEnabled ? calendarToday() : today(), studentId: jamesStudentIdOf(row.student), studentName: row.name, courseType: row.type, lessonTime: row.lessonTime, tutor: row.tutor || '', startingLevel: draft.startingLevel ?? row.startingLevel ?? '', endingLevel: draft.endingLevel ?? row.endingLevel ?? '', learntTopic: draft.learntTopic ?? row.learntTopic ?? '', quickNotes: draft.quickNotes ?? row.notes ?? '', carryStatus: row.type === 'Robot' ? (draft.carryStatus ?? row.carryStatus ?? '') : '', finalizedAt };
   });
   const finalizedKeys = new Set(finalRecords.map((record) => record.key));
   state.dailyLessonFinalizations = [...state.dailyLessonFinalizations.filter((record) => !finalizedKeys.has(record.key)), ...finalRecords];
@@ -1220,7 +1285,7 @@ function todayLessonRows() {
   refreshDailyLessonRecords();
   if (calendarEnabled) {
     if (calendarState.status !== 'ready' || calendarState.date !== calendarToday()) return [];
-    return window.ICCLocalCalendar.matchEvents(calendarState.events, state).matched.map(({ event, type, student, lessonTime }) => {
+    const rows = window.ICCLocalCalendar.matchEvents(calendarState.events, state).matched.filter(({ type, student }) => studentReference(student, type)).map(({ event, type, student, lessonTime }) => {
       const row = {
         type, name: student.name, student, lesson: { Remarks: '', sourceRow: {} },
         programme: studentProgramme(student) || '—', lessonTime, tutor: student.tutor || '',
@@ -1229,28 +1294,37 @@ function todayLessonRows() {
       const draft = findDailyLessonRecord(state.dailyLessonDrafts, row);
       return { ...row, carryStatus: draft?.carryStatus ?? row.carryStatus, notes: draft?.quickNotes ?? '', startingLevel: draft?.startingLevel ?? '', endingLevel: draft?.endingLevel ?? '', learntTopic: draft?.learntTopic ?? '' };
     });
+    return clearAmbiguousDailyDrafts(rows);
   }
   const todayKey = today();
-  const robotByName = new Map(state.robotStudents.map((student) => [student.name, student]));
-  const codingByName = new Map(state.codingStudents.map((student) => [student.name, student]));
-  const mathByName = new Map(state.mathStudents.map((student) => [student.name, student]));
   const rows = [];
   state.robotLessons.filter((lesson) => lesson['Lesson time'] && lessonDateKey(lesson['Lesson time']) === todayKey).forEach((lesson) => {
     const name = lessonStudentName(lesson['Student name']);
-    const student = robotByName.get(name);
-    if (student) { const row = { type: 'Robot', name, student, lesson, programme: studentProgramme(student) || '—', lessonTime: lessonTimeLabel(lesson, '4:00 PM - 5:00 PM'), tutor: lesson.Tutor || student.tutor || '', carryStatus: getCarryStatus(student), notes: lesson.Remarks || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, carryStatus: draft?.carryStatus ?? row.carryStatus, notes: draft?.quickNotes ?? row.notes }); }
+    const student = resolveStudentRecord({ ...lesson, name }, 'Robot');
+    if (student) { const row = { type: 'Robot', name: student.name, student, lesson, programme: studentProgramme(student) || '—', lessonTime: lessonTimeLabel(lesson, '4:00 PM - 5:00 PM'), tutor: lesson.Tutor || student.tutor || '', carryStatus: getCarryStatus(student), notes: lesson.Remarks || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, carryStatus: draft?.carryStatus ?? row.carryStatus, notes: draft?.quickNotes ?? row.notes }); }
   });
   state.codingLessons.filter((lesson) => lesson['Lesson time'] && lessonDateKey(lesson['Lesson time']) === todayKey).forEach((lesson) => {
     const name = lessonStudentName(lesson['Student (Coding)']);
-    const student = codingByName.get(name);
-    if (student) { const source = lesson.sourceRow || {}; const row = { type: 'Coding', name, student, lesson, programme: studentProgramme(student) || '—', lessonTime: lessonTimeLabel(lesson, '5:00 PM - 6:00 PM'), tutor: lesson.Tutor || student.tutor || '', carryStatus: 'N/A', notes: lesson.Remarks || '', startingLevel: source["Today's Starting Level"] || lesson["Today's Starting Level"] || '', endingLevel: source["Today's Finished Level"] || lesson["Today's Finished Level"] || '', learntTopic: source['Topic learnt'] || lesson['Topic learnt'] || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, notes: draft?.quickNotes ?? row.notes, startingLevel: draft?.startingLevel ?? row.startingLevel, endingLevel: draft?.endingLevel ?? row.endingLevel, learntTopic: draft?.learntTopic ?? row.learntTopic }); }
+    const student = resolveStudentRecord({ ...lesson, name }, 'Coding');
+    if (student) { const source = lesson.sourceRow || {}; const row = { type: 'Coding', name: student.name, student, lesson, programme: studentProgramme(student) || '—', lessonTime: lessonTimeLabel(lesson, '5:00 PM - 6:00 PM'), tutor: lesson.Tutor || student.tutor || '', carryStatus: 'N/A', notes: lesson.Remarks || '', startingLevel: source["Today's Starting Level"] || lesson["Today's Starting Level"] || '', endingLevel: source["Today's Finished Level"] || lesson["Today's Finished Level"] || '', learntTopic: source['Topic learnt'] || lesson['Topic learnt'] || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, notes: draft?.quickNotes ?? row.notes, startingLevel: draft?.startingLevel ?? row.startingLevel, endingLevel: draft?.endingLevel ?? row.endingLevel, learntTopic: draft?.learntTopic ?? row.learntTopic }); }
   });
   state.mathLessons.filter((lesson) => lesson['Lesson time'] && lessonDateKey(lesson['Lesson time']) === todayKey).forEach((lesson) => {
     const name = lessonStudentName(lesson['Student (Math)']);
-    const student = mathByName.get(name);
-    if (student) { const row = { type: 'Math', name, student, lesson, programme: studentProgramme(student), lessonTime: lessonTimeLabel(lesson, '6:00 PM - 7:00 PM'), tutor: lesson.Tutor || student.tutor || '', notes: lesson.Remarks || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, notes: draft?.quickNotes ?? row.notes }); }
+    const student = resolveStudentRecord({ ...lesson, name }, 'Math');
+    if (student) { const row = { type: 'Math', name: student.name, student, lesson, programme: studentProgramme(student), lessonTime: lessonTimeLabel(lesson, '6:00 PM - 7:00 PM'), tutor: lesson.Tutor || student.tutor || '', notes: lesson.Remarks || '' }; const draft = findDailyLessonRecord(state.dailyLessonDrafts, row); rows.push({ ...row, notes: draft?.quickNotes ?? row.notes }); }
   });
-  return rows;
+  return clearAmbiguousDailyDrafts(rows.filter((row) => studentReference(row.student, row.type)));
+}
+
+function clearAmbiguousDailyDrafts(rows) {
+  return rows.map((row) => {
+    if (dailyLessonEditable(row, rows)) return row;
+    const source = row.lesson.sourceRow || {};
+    return { ...row, notes: row.lesson.Remarks || '', carryStatus: row.type === 'Robot' ? getCarryStatus(row.student) : row.carryStatus,
+      startingLevel: source["Today's Starting Level"] || row.lesson["Today's Starting Level"] || '',
+      endingLevel: source["Today's Finished Level"] || row.lesson["Today's Finished Level"] || '',
+      learntTopic: source['Topic learnt'] || row.lesson['Topic learnt'] || '' };
+  });
 }
 
 function ensureDemoLessonsForToday() {
@@ -1262,7 +1336,7 @@ function ensureDemoLessonsForToday() {
     { collection: 'mathLessons', studentField: 'Student (Math)', student: 'Demo Math Student', courseType: 'Math', studentId: 'ST-M-001', yob: 2013, tutor: 'Jason', time: '6:00 PM - 7:00 PM', note: 'Continue with Python loops.', comment: 'The student participated actively and explained the main steps of the problem before starting the calculation. They were comfortable with familiar examples but needed extra time when the numbers changed or when two operations appeared in the same question. A useful strategy was to ask the student to estimate the answer first and then compare it with the final result. This helped them catch one arithmetic error independently. Next lesson should revisit the same concept with a few gradually harder examples, keeping the explanation verbal and encouraging the student to check each stage.' },
   ];
   demoLessons.forEach(({ collection, studentField, student, courseType, studentId, yob, finishedLevel, tutor, time, note }) => {
-    const studentRecord = [...state.robotStudents, ...state.codingStudents, ...state.mathStudents].find((row) => row.studentId === studentId || row.name === student);
+    const studentRecord = resolveStudentRecord({ studentId, name: student }, courseType);
     if (studentRecord) { studentRecord.yob = yob; studentRecord.yearOfBirth = yob; studentRecord.sourceRow = { ...(studentRecord.sourceRow || {}), YOB: String(yob), 'Year of Birth': String(yob), ...(finishedLevel ? { "Today's Finished Level": String(finishedLevel), 'Finished Level': String(finishedLevel) } : {}) }; }
     const lesson = state[collection].find((row) => row[studentField] === student);
     if (!lesson) return;
@@ -1310,7 +1384,7 @@ function resetToDemoUsageData() {
   robotProgrammes.forEach((program, index) => {
     const studentId = index === 0 ? 'ST-R-DEMO-002' : `DEMO-R-${String(index + 1).padStart(3, '0')}`;
     const student = { name: index === 0 ? 'Demo Robot Student Today' : `Test Robot ${program}`, studentId, program, studentType: 'Robot', completion: '0%', sourceRow: { Name: index === 0 ? 'Demo Robot Student Today' : `Test Robot ${program}`, 'Student ID': studentId, 'Course type': 'Robot' } };
-    const generated = createProgrammeRecords(student.name, program);
+    const generated = createProgrammeRecords(student, program);
     const completed = index % Math.max(1, generated.progress.length);
     generated.progress.forEach((row, rowIndex) => { if (rowIndex < completed) row.Status = 'Done'; });
     student.nextRobot = generated.progress.find((row) => row.Status !== 'Done')?.Robot || generated.progress[0]?.Robot || '';
@@ -1343,28 +1417,40 @@ function resetToDemoUsageData() {
 function robotExamRemindersMarkup() {
   if (!state.robotExamReminders.length) return '';
   const rows = state.robotExamReminders.map((exam) => {
-    const index = state.robotStudents.findIndex((student) => student.studentId === exam.studentId);
-    const student = index < 0 ? text(exam.name) : `<button class="student-link" data-profile="${index}">${text(exam.name)}</button>`;
+    const match = exam.studentId ? resolveStudentRecord({ studentId: exam.studentId }, 'Robot') : null;
+    const attributes = studentAttributes(match, 'Robot');
+    const student = attributes ? `<button class="student-link" data-profile${attributes}>${text(exam.name)} · ${text(exam.studentId)}</button>` : `${text(exam.name)} (student ID needs review)`;
     return `<li>${student} · ${text(exam.programme)}</li>`;
   });
   return `<section class="today-student-section exam-reminders" role="status"><h2>ROBOKIT exams needed</h2><p>These students finished their robots and need their level exam. Record the result in the lesson comment as “完成 level 1 考試”, using the student’s level number.</p><ul>${rows.join('')}</ul></section>`;
 }
 
+function dailyLessonEditable(row, rows) {
+  return rows.filter((item) => dailyLessonKey(item) === dailyLessonKey(row)).length === 1;
+}
+
 function renderTodaysStudents() {
   const rows = todayLessonRows();
+  renderedTodayRows = rows;
   const sortedRows = [...rows].sort((a, b) => a.name.localeCompare(b.name));
   const studentCount = (type) => new Set(rows.filter((row) => !type || row.type === type).map((row) => (jamesStudentIdOf(row.student) || row.name).toUpperCase())).size;
-  const eventAttribute = (row) => row.calendarEventId ? ` data-calendar-event="${escapeHtml(row.calendarEventId)}"` : '';
-  const profileButton = (row) => `<button class="student-link" data-today-profile="${escapeHtml(row.name)}" data-today-type="${row.type}" aria-label="View ${escapeHtml(row.type)} progress for ${escapeHtml(row.name)}"><strong>${text(row.name)}${borrowingWarningMarkup(row.student)}</strong></button>`;
+  const rowAttributes = (row) => ` data-today-row="${rows.indexOf(row)}"${studentAttributes(row.student, row.type)}`;
+  const editableAttribute = (row) => dailyLessonEditable(row, rows) ? '' : ' disabled title="Multiple lessons need distinct event IDs before editing"';
+  const profileButton = (row) => `<button class="student-link" data-today-profile${rowAttributes(row)} aria-label="View ${escapeHtml(row.type)} progress for ${escapeHtml(row.name)}"><span><strong>${text(row.name)}${borrowingWarningMarkup(row.student)}</strong><small>${text(jamesStudentIdOf(row.student) || 'Student ID unavailable')}</small></span></button>`;
   const borrowedCell = (student) => { const summary = borrowingSummary(student); return summary.length ? `<span class="borrowed-item-warning">${text(summary.join(' · '))}</span>` : '—'; };
-  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student="${escapeHtml(row.name)}"${eventAttribute(row)}><option ${row.carryStatus === 'Take Robot Home' ? 'selected' : ''}>Take Robot Home</option><option ${row.carryStatus === 'Take Whole Kit Home' ? 'selected' : ''}>Take Whole Kit Home</option><option ${row.carryStatus === 'Leave Kit At Centre' ? 'selected' : ''}>Leave Kit At Centre</option></select></td><td><input class="inline-input today-notes-input" data-lesson-notes="${escapeHtml(row.name)}"${eventAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="checklist" data-student-name="${escapeHtml(row.name)}">Checklist</button></td></tr>`).join('');
+  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student${rowAttributes(row)}${editableAttribute(row)}><option ${row.carryStatus === 'Take Robot Home' ? 'selected' : ''}>Take Robot Home</option><option ${row.carryStatus === 'Take Whole Kit Home' ? 'selected' : ''}>Take Whole Kit Home</option><option ${row.carryStatus === 'Leave Kit At Centre' ? 'selected' : ''}>Leave Kit At Centre</option></select></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="checklist"${rowAttributes(row)}>Checklist</button></td></tr>`).join('');
   const codingRows = sortedRows.filter(row => row.type === 'Coding').map(row => { const finished = Number(row.student.sourceRow?.["Today's Finished Level"] || 0); const lessons = state.codingProgress.filter((item) => studentRecordMatches(item, row.student));
     const topic = buildCodingDashboard(row.student, lessons).currentConcept || '—';
-    return `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-coding">Coding</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(finished || '—')}</td><td>${text(topic)}</td><td><input class="inline-input today-notes-input" data-lesson-notes="${escapeHtml(row.name)}"${eventAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="coding-profile" data-student-name="${escapeHtml(row.name)}">Open</button></td></tr>`; }).join('');
-  const mathRows = sortedRows.filter(row => row.type === 'Math').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-math">Math</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td><input class="inline-input today-notes-input" data-lesson-notes="${escapeHtml(row.name)}"${eventAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="math-profile" data-student-name="${escapeHtml(row.name)}">Open</button></td></tr>`).join('');
+    return `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-coding">Coding</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(finished || '—')}</td><td>${text(topic)}</td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="coding-profile"${rowAttributes(row)}>Open</button></td></tr>`; }).join('');
+  const mathRows = sortedRows.filter(row => row.type === 'Math').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-math">Math</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="math-profile"${rowAttributes(row)}>Open</button></td></tr>`).join('');
   const section = (title, headers, body, count) => { const type = title.split(' ')[0].toLowerCase(); return `<section class="today-student-section today-${type}"><div class="section-header compact"><div><span class="eyebrow">${title.toUpperCase()}</span><h2>${count} students</h2></div></div><div class="records today-table-wrap"><table class="data-table today-table-${type}"><thead><tr>${headers.map(header => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}"><div class="empty-state">No ${title.toLowerCase()} scheduled today.</div></td></tr>`}</tbody></table></div></section>`; };
   const currentCalendar = calendarEnabled && calendarState.status === 'ready' && calendarState.date === calendarToday();
   const unmatched = currentCalendar ? window.ICCLocalCalendar.matchEvents(calendarState.events, state).unmatched : [];
+  const identityReviewCount = calendarEnabled
+    ? (currentCalendar ? window.ICCLocalCalendar.matchEvents(calendarState.events, state).matched.length - rows.length : 0)
+    : [state.robotLessons, state.codingLessons, state.mathLessons].flat().filter((lesson) => lesson['Lesson time'] && lessonDateKey(lesson['Lesson time']) === today() && !rows.some((row) => row.lesson === lesson)).length;
+  const identityReviewMarkup = identityReviewCount ? `<p class="auth-help" role="status">${identityReviewCount} scheduled lesson${identityReviewCount === 1 ? '' : 's'} omitted: student identity could not be matched uniquely. Check the student ID and course.</p>` : '';
+  const duplicateLessonMarkup = rows.some((row) => !dailyLessonEditable(row, rows)) ? '<p class="auth-help" role="status">Multiple lessons share the same student, course and day without distinct event IDs. Their edits and finalization are disabled until they can be distinguished.</p>' : '';
   const calendarNotice = !calendarEnabled ? '' : currentCalendar
     ? `Google Calendar · ${calendarState.date} · ${calendarState.events.length} events · ${unmatched.length} need review`
     : calendarState.status === 'loading' ? 'Google Calendar is loading.' : `Google Calendar is unavailable or out of date. ${calendarState.error || 'Refresh the calendar.'}`;
@@ -1372,7 +1458,7 @@ function renderTodaysStudents() {
   const examMarkup = robotExamRemindersMarkup();
   content.innerHTML = header("Today's Students", 'Daily workload for students with a lesson scheduled today.', calendarEnabled ? button('Refresh calendar', 'refresh-calendar', 'mini-button') : '') + `<div class="demo-banner">${calendarEnabled ? text(calendarNotice) : `Today's Date · ${today()}`}</div>
     <div class="today-panel">
-      <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${examMarkup}${unmatchedMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
+      <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${examMarkup}${unmatchedMarkup}${identityReviewMarkup}${duplicateLessonMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
   document.querySelectorAll('#conversionProgramme, #conversionStart, #conversionEnd').forEach((control) => control.oninput = control.onchange = () => {
     todayConversion.programme = document.querySelector('#conversionProgramme').value;
     todayConversion.start = document.querySelector('#conversionStart').value;
@@ -1470,8 +1556,8 @@ function renderTodaysStudents() {
 
 function renderStudents() {
   const kits = ['AIKIRO', 'ROBOKIT', 'UARO', 'AIRobo'];
-  const studentRow = (student, index) => [
-    `<button class="student-link" data-profile="${index}" aria-label="View Robot progress for ${escapeHtml(student.name)}"><span class="student-avatar">${text(student.name).charAt(0)}</span><span><strong>${text(student.name)}</strong><small>${text(student.sourceRow?.Tutor || student.tutor || 'Robot student')}</small><small>View progress</small></span></button>`,
+  const studentRow = (student) => [
+    `<button class="student-link" data-profile${studentAttributes(student, 'Robot')} ${studentReference(student, 'Robot') ? '' : 'disabled title="Student identity needs review"'} aria-label="View Robot progress for ${escapeHtml(student.name)}"><span class="student-avatar">${text(student.name).charAt(0)}</span><span><strong>${text(student.name)}</strong><small>${text(jamesStudentIdOf(student) || 'Student ID unavailable')} · ${text(student.sourceRow?.Tutor || student.tutor || 'Robot student')}</small><small>View progress</small></span></button>`,
     `<span class="programme-chip">${icon('bot')}<span>${text(programmeLabel(studentProgramme(student)))}</span></span>`,
     `<span class="robot-chip">${icon('bot')}<span>${text(nextRobotForStudent(student))}</span></span>`,
     progressMarkup(robotCompletion(student)),
@@ -1494,7 +1580,7 @@ function renderStudents() {
 }
 
 function renderStudentChecklist() {
-  const student = state.robotStudents.find((row) => row.name === selectedStudent);
+  const student = selectedRobotStudent();
   if (!student) return renderStudents();
   const checklist = state.componentItems.filter((row) => belongsToStudent(row, student));
   content.innerHTML = header(`${student.name} · Checklist`, 'Confirm components and quantities for this robot student.', button('← Robot Students', 'robot-students', 'mini-button')) + `
@@ -1508,7 +1594,7 @@ function renderStudentChecklist() {
 }
 
 function renderStudentProfile() {
-  const student = state.robotStudents.find((row) => row.name === selectedStudent);
+  const student = selectedRobotStudent();
   if (!student) return renderStudents();
   const hasProgress = state.robotProgress.some((row) => belongsToStudent(row, student));
   const hasChecklist = state.componentItems.some((row) => belongsToStudent(row, student));
@@ -1520,7 +1606,7 @@ function renderStudentProfile() {
   const checklist = state.componentItems.filter((row) => belongsToStudent(row, student));
   const currentRobot = nextRobotForStudent(student) === 'Not assigned' ? '—' : nextRobotForStudent(student);
   const completedRobots = programmeProgress.filter((row) => String(row.Status).toLowerCase() === 'done').length;
-  const examReminder = state.robotExamReminders.find((item) => item.studentId === student.studentId);
+  const examReminder = student.studentId ? state.robotExamReminders.find((item) => item.studentId === student.studentId) : null;
   const totalRobots = Math.max(1, programmeProgress.length);
   const carryStatus = getCarryStatus(student);
   const lessons = robotLessonDates(student);
@@ -1528,7 +1614,7 @@ function renderStudentProfile() {
   const demographics = studentDemographics(student);
   const liveLessons = localLiveSheetsReady ? state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student))
     .sort((left, right) => String(right.sourceRow?.Date || '').localeCompare(String(left.sourceRow?.Date || ''))) : [];
-  const review = state.robotPathwayReviews.find((item) => item.studentId === student.studentId);
+  const review = student.studentId ? state.robotPathwayReviews.find((item) => item.studentId === student.studentId) : null;
   const usingReviewedSequence = localWorkspaceAllowed && review?.robotSequence
     && window.ICCLocalPathways.reviewedRobotSequence([], pathwayFor(student, 'Robot'), review).length > 0;
   const previousRobots = state.robotProgressHistory.filter((row) => studentRecordMatches(row, student)
@@ -1578,7 +1664,7 @@ function renderStudentProfile() {
       ${examReminder ? `<div class="exam-reminders today-student-section" role="status"><strong>Level ${text(examReminder.level)} exam needed</strong><p>All robots are finished. Record “完成 level ${text(examReminder.level)} 考試” in the lesson comment after the exam is passed.</p></div>` : ''}
       <div class="journey-layout">
         <div class="journey-panel"><div class="section-header compact"><div><span class="eyebrow">ROBOT LEARNING JOURNEY</span><h2>Current path</h2></div></div>${student.autoPromoted ? '<p class="auth-help">On the upgrade day, lessons need a start time later than the upgrade to count toward this pathway. Other lessons remain in history.</p>' : student.trackerOverride && pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Earlier lessons are matched to this pathway only when their robots can be identified unambiguously.</p>' : pathwayFor(student, 'Robot')?.startedOn ? '<p class="auth-help">Sheet lessons after the change date are assumed to belong to this pathway. The checklist still reflects the previous pathway.</p>' : ''}${starterIssuesMarkup}<div class="journey-track">
-          ${journeySteps.length ? journeySteps.map(({ row, label }, index) => `<div class="journey-step ${label}"><span class="journey-icon">${label === 'completed' ? icon('check') : label === 'current' ? icon('bot') : icon('clock')}</span><div><strong>${text(normalizeRobotName(row.Robot) || 'Robot')}</strong><small>${row.Status === 'Unknown' ? 'Status unknown' : label === 'completed' ? 'Completed' : label === 'current' ? 'Current robot' : 'Upcoming'}</small></div><button class="status-button" data-progress="${index}" ${row.conflict ? 'disabled title="Multiple saved records need review"' : localLiveSheetsEnabled || liveSheetsMode || pathwayFor(student, 'Robot')?.startedOn || row.reviewedProgress ? 'disabled title="Progress is read-only"' : ''}>${text(row.Status || 'Not started')}</button></div>`).join('') : '<div class="empty-state">No robot learning path is available yet.</div>'}
+          ${journeySteps.length ? journeySteps.map(({ row, label }, index) => `<div class="journey-step ${label}"><span class="journey-icon">${label === 'completed' ? icon('check') : label === 'current' ? icon('bot') : icon('clock')}</span><div><strong>${text(normalizeRobotName(row.Robot) || 'Robot')}</strong><small>${row.Status === 'Unknown' ? 'Status unknown' : label === 'completed' ? (row.inferredCompletion ? `Completed (inferred from a later lesson${row.inferredCompletion.date ? ` on ${text(row.inferredCompletion.date)}` : ''}${row.inferredCompletion.time ? ` at ${text(row.inferredCompletion.time)}` : ''}; not explicitly recorded)` : 'Completed') : label === 'current' ? 'Current robot' : 'Upcoming'}</small></div><button class="status-button" data-progress="${index}" ${row.conflict ? 'disabled title="Multiple saved records need review"' : localLiveSheetsEnabled || liveSheetsMode || pathwayFor(student, 'Robot')?.startedOn || row.reviewedProgress ? 'disabled title="Progress is read-only"' : ''}>${text(row.Status || 'Not started')}</button></div>`).join('') : '<div class="empty-state">No robot learning path is available yet.</div>'}
         </div></div>
       </div>
       ${completedPathwaysMarkup}${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
@@ -1617,7 +1703,7 @@ function renderCodingStudents(studentType = 'Coding') {
     const topic = String(studentType === 'Math' ? latestMathTopic(student) : dashboard.curriculumUnavailable ? 'Select CodeCombat level' : dashboard.currentConcept || 'Foundations').split('→').map((item) => item.trim()).filter(Boolean).pop() || 'Foundations';
     const level = dashboard.isCodeMonkeyPart2 ? dashboard.currentLevel : dashboard.finishedLevel;
     const baseCells = [
-      `<button class="student-link" data-${studentType === 'Math' ? 'math' : 'coding'}-profile="${index}" aria-label="View ${studentType} progress for ${escapeHtml(student.name)}"><span class="student-avatar">${text(student.name).charAt(0)}</span><span><strong>${text(student.name)}</strong><small>View progress</small></span></button>`,
+      `<button class="student-link" data-course-profile${studentAttributes(student, studentType)} ${studentReference(student, studentType) ? '' : 'disabled title="Student identity needs review"'} aria-label="View ${studentType} progress for ${escapeHtml(student.name)}"><span class="student-avatar">${text(student.name).charAt(0)}</span><span><strong>${text(student.name)}</strong><small>${text(jamesStudentIdOf(student) || 'Student ID unavailable')}</small><small>View progress</small></span></button>`,
       `<span class="programme-chip">${icon('code')}<span>${text(studentProgramme(student) || 'Programme not set')}</span></span>`,
       `<span class="topic-chip">${icon('code')}<span>${text(topic)}</span></span>`
     ];
@@ -1626,13 +1712,6 @@ function renderCodingStudents(studentType = 'Coding') {
   const title = studentType === 'Math' ? 'Math Students' : 'Coding Students';
   const summary = studentType === 'Math' ? `<div class="dashboard-strip"><div><strong>${students.length}</strong><span>Math students</span></div></div>` : `<div class="dashboard-strip"><div><strong>${students.length}</strong><span>Coding students</span></div><div><strong>${students.filter((student) => Number.parseInt(student.completion, 10) >= 80).length}</strong><span>Near next level</span></div></div>`;
   content.innerHTML = header(title, studentType === 'Math' ? 'Tutor control center for imported Math topics.' : 'Tutor control center for current learning concepts and progress.') + `<div class="student-category ${studentType === 'Math' ? 'math-category' : 'coding-category'}">${summary}${table(['Student', 'Programme', studentType === 'Math' ? 'Last topic' : 'Current topic', ...(studentType === 'Math' ? [] : ['Progress'])], rows)}</div>`;
-  document.querySelectorAll(`[data-${studentType === 'Math' ? 'math' : 'coding'}-profile]`).forEach((item) => item.onclick = () => {
-    const student = students[Number(studentType === 'Math' ? item.dataset.mathProfile : item.dataset.codingProfile)];
-    if (!student) return;
-    selectedStudent = student.name;
-    if (studentType === 'Math') renderMathProfile(student);
-    else renderCodingProfile(student);
-  });
 }
 
 function numericLevel(value) {
@@ -2075,8 +2154,12 @@ function openBorrowingForm(studentOptions) {
   document.querySelector('#recordForm').innerHTML = `<label>Student<select name="student" id="borrowStudent" required>${studentOptions}</select></label><label>Borrowed component<select name="component" id="borrowComponent" required></select></label><label>Quantity<select name="quantity" required>${Array.from({ length: sheetsWorkspaceMode ? 20 : 21 }, (_, index) => sheetsWorkspaceMode ? index + 1 : index).map((value) => `<option value="${value}">${value}</option>`).join('')}</select></label><div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save borrowing</button>`;
   const studentSelect = document.querySelector('#borrowStudent');
   const componentSelect = document.querySelector('#borrowComponent');
+  const selectedBorrower = () => {
+    try { return resolveStudentRecord(JSON.parse(studentSelect.value), 'Robot'); } catch { return null; }
+  };
   const updateComponents = () => {
-    const rows = state.componentItems.filter((row) => row.student === studentSelect.value);
+    const student = selectedBorrower();
+    const rows = state.componentItems.filter((row) => belongsToStudent(row, student));
     componentSelect.innerHTML = rows.length ? rows.map((row) => `<option value="${escapeHtml(row.item)}">${text(row.item)} · ${text(row.tier)}</option>`).join('') : '<option value="">No checklist components</option>';
   };
   studentSelect.onchange = updateComponents;
@@ -2085,13 +2168,19 @@ function openBorrowingForm(studentOptions) {
   document.querySelector('#recordForm').onsubmit = async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
-    const checklist = state.componentItems.filter((row) => row.student === data.student);
+    const student = selectedBorrower();
+    const checklist = state.componentItems.filter((row) => belongsToStudent(row, student));
     const component = checklist.find((row) => row.item === data.component);
-    if (!component) return;
+    if (!student || !component) {
+      const notice = event.target.querySelector('[role="alert"]');
+      notice.hidden = false;
+      notice.textContent = 'Select a valid student and checklist component.';
+      return;
+    }
     const submitButton = event.target.querySelector('button[type="submit"]');
     submitButton.disabled = true;
     try {
-      await services.BorrowingService.createBorrowingLog({ item: component.item, borrower: data.student, status: 'Still borrowing', sourceRow: { Student: data.student, Component: component.item, Quantity: data.quantity, Kit: component.kit, Status: 'Still borrowing', 'Borrowed on': today(), 'Returned on': '' } });
+      await services.BorrowingService.createBorrowingLog({ item: component.item, borrower: student.name, studentId: jamesStudentIdOf(student), status: 'Still borrowing', sourceRow: { Student: student.name, 'Student ID': jamesStudentIdOf(student), 'Course Type': 'Robot', Component: component.item, Quantity: data.quantity, Kit: component.kit, Status: 'Still borrowing', 'Borrowed on': today(), 'Returned on': '' } });
       state.borrowings = services.BorrowingService.getBorrowingLogs();
       save('borrowings', state.borrowings);
       document.querySelector('#modalBackdrop').hidden = true;
@@ -2107,7 +2196,9 @@ function openBorrowingForm(studentOptions) {
   };
 }
 
-function createProgrammeRecords(studentName, program) {
+function createProgrammeRecords(student, program) {
+  const studentName = student.name;
+  const studentId = jamesStudentIdOf(student);
   const programLabel = display(program);
   const normalizedProgramLabel = programLabel.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   const kit = programLabel.match(/^(AIKIRO|ROBOKIT|UARO)/i)?.[1]?.toUpperCase() || '';
@@ -2125,6 +2216,7 @@ function createProgrammeRecords(studentName, program) {
       Notes: '',
       Level: level,
       Student: studentName,
+      studentId,
       'Student (linked)': studentName,
     }));
   const checklist = state.inventory
@@ -2142,6 +2234,7 @@ function createProgrammeRecords(studentName, program) {
       studentQty: '',
       quantityStatus: 'Missing',
       student: studentName,
+      studentId,
       kit: kit,
       level,
       unitPrice: component['Unit Price'] ? price(component['Unit Price']) : '',
@@ -2155,9 +2248,10 @@ function createProgrammeRecords(studentName, program) {
 }
 
 function replaceStudentProgramme(student, program) {
-  state.robotProgress = state.robotProgress.filter((row) => display(row.Student || row['Student (linked)']) !== student.name);
-  state.componentItems = state.componentItems.filter((row) => row.student !== student.name);
-  const generated = createProgrammeRecords(student.name, program);
+  if (!studentReference(student, 'Robot')) return;
+  state.robotProgress = state.robotProgress.filter((row) => !belongsToStudent(row, student));
+  state.componentItems = state.componentItems.filter((row) => !belongsToStudent(row, student));
+  const generated = createProgrammeRecords(student, program);
   student.program = program;
   student.nextRobot = generated.progress[0]?.Robot || '';
   student.completion = '0%';
@@ -2168,7 +2262,7 @@ function replaceStudentProgramme(student, program) {
 }
 
 function rebuildCurrentProfile() {
-  const student = state.robotStudents.find((row) => row.name === selectedStudent);
+  const student = selectedRobotStudent();
   if (!student) return;
   replaceStudentProgramme(student, student.program);
   renderStudentProfile();
@@ -2176,15 +2270,15 @@ function rebuildCurrentProfile() {
 
 function repairStudentLinks() {
   state.robotStudents.forEach((student) => {
-    if (pathwayFor(student, 'Robot')) return;
-    const hasProgress = state.robotProgress.some((row) => display(row.Student || row['Student (linked)']) === student.name);
-    const studentItems = state.componentItems.filter((row) => row.student === student.name);
+    if (pathwayFor(student, 'Robot') || !studentReference(student, 'Robot')) return;
+    const hasProgress = state.robotProgress.some((row) => belongsToStudent(row, student));
+    const studentItems = state.componentItems.filter((row) => belongsToStudent(row, student));
     const hasChecklist = studentItems.length > 0;
     const hasLegacyChecklist = studentItems.some((row) => !row.componentId);
     if (!hasProgress || !hasChecklist || hasLegacyChecklist) {
-      state.robotProgress = state.robotProgress.filter((row) => display(row.Student || row['Student (linked)']) !== student.name);
-      state.componentItems = state.componentItems.filter((row) => row.student !== student.name);
-      const generated = createProgrammeRecords(student.name, student.program);
+      state.robotProgress = state.robotProgress.filter((row) => !belongsToStudent(row, student));
+      state.componentItems = state.componentItems.filter((row) => !belongsToStudent(row, student));
+      const generated = createProgrammeRecords(student, student.program);
       student.nextRobot = student.nextRobot || generated.progress[0]?.Robot || '';
       student.completion = student.completion || '0%';
     }
@@ -2203,15 +2297,15 @@ function handleAction(action) {
   if (action === "today-students") { activeView = "Today's Students"; renderTodaysStudents(); }
   if (action.startsWith('inventory-kit:')) { activeInventoryKit = action.slice(14); renderComponents(); }
   if (action === 'checklist') { activeView = 'Student Checklist'; renderStudentChecklist(); }
-  if (action === 'regenerate-programme') { const student = state.robotStudents.find((row) => row.name === selectedStudent); if (student) { replaceStudentProgramme(student, student.program); renderStudentProfile(); } }
+  if (action === 'regenerate-programme') { const student = selectedRobotStudent(); if (student) { replaceStudentProgramme(student, student.program); renderStudentProfile(); } }
   if (action === 'coding-students') { activeView = 'Coding Students'; render(); }
-  if (action === 'new-robot') openForm('Add robot student', [{ label: 'Student name', name: 'name', required: true }, { label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { createProgrammeRecords(data.name, data.program); state.robotStudents.push({ name: data.name, program: data.program, nextRobot: state.robotProgress.find((row) => row.Student === data.name)?.Robot || '', completion: '0%', sourceRow: { Student: data.name, Program: data.program, Check: 'Not yet checked' } }); save('robot-students', state.robotStudents); save('robot-progress', state.robotProgress); save('component-items', state.componentItems); selectedStudent = data.name; renderStudentProfile(); });
+  if (action === 'new-robot') openForm('Add robot student', [{ label: 'Student name', name: 'name', required: true }, { label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { const student = { name: data.name, studentId: `LOCAL-${crypto.randomUUID()}`, program: data.program, completion: '0%', sourceRow: { Student: data.name, Program: data.program, Check: 'Not yet checked' } }; state.robotStudents.push(student); const generated = createProgrammeRecords(student, data.program); student.nextRobot = generated.progress[0]?.Robot || ''; save('robot-students', state.robotStudents); save('robot-progress', state.robotProgress); save('component-items', state.componentItems); if (selectStudent(student, 'Robot')) renderStudentProfile(); });
   if (action === 'new-borrowing') {
-    const studentOptions = state.robotStudents.map((row) => `<option value="${escapeHtml(row.name)}">${text(row.name)} · ${text(programmeLabel(row.program))}</option>`).join('');
+    const studentOptions = state.robotStudents.filter((row) => studentReference(row, 'Robot')).map((row) => `<option value="${escapeHtml(JSON.stringify(studentReference(row, 'Robot')))}">${text(row.name)} · ${text(jamesStudentIdOf(row) || 'Student ID unavailable')} · ${text(programmeLabel(row.program))}</option>`).join('');
     openBorrowingForm(studentOptions);
   }
-  if (action === 'change-programme') openForm('Change programme', [{ label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { const student = state.robotStudents.find((row) => row.name === selectedStudent); if (student) { replaceStudentProgramme(student, data.program); renderStudentProfile(); } });
-  if (action === 'check-components') { const student = state.robotStudents.find((row) => row.name === selectedStudent); const items = state.componentItems.filter((row) => row.student === selectedStudent); const valid = items.length > 0 && items.every((row) => row.studentQty !== ''); if (student) student.sourceRow.Check = valid ? 'Checked' : 'Not yet checked'; renderStudentChecklist(); }
+  if (action === 'change-programme') openForm('Change programme', [{ label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { const student = selectedRobotStudent(); if (student) { replaceStudentProgramme(student, data.program); renderStudentProfile(); } });
+  if (action === 'check-components') { const student = selectedRobotStudent(); const items = state.componentItems.filter((row) => belongsToStudent(row, student)); const valid = items.length > 0 && items.every((row) => row.studentQty !== ''); if (student) student.sourceRow.Check = valid ? 'Checked' : 'Not yet checked'; renderStudentChecklist(); }
   if (action.startsWith('view:')) { activeView = action.slice(5); render(); }
   if (action.startsWith('library:')) showLibrary(action.slice(8));
   if (action.startsWith('library-section:')) showLibrarySection(action.slice(16));
@@ -2223,59 +2317,54 @@ document.addEventListener('click', (event) => {
   if (action) handleAction(action);
 });
 content.addEventListener('click', (event) => {
-  const profile = event.target.closest('[data-profile]');
-  if (profile) { selectedStudent = state.robotStudents[Number(profile.dataset.profile)].name; renderStudentProfile(); }
-  const todayProfile = event.target.closest('[data-today-profile]');
-  if (todayProfile) {
-    selectedStudent = todayProfile.dataset.todayProfile;
-    if (todayProfile.dataset.todayType === 'Coding') renderCodingProfile(state.codingStudents.find((row) => row.name === selectedStudent));
-    else if (todayProfile.dataset.todayType === 'Math') renderMathProfile(state.mathStudents.find((row) => row.name === selectedStudent));
-    else renderStudentProfile();
-  }
-  const action = event.target.closest('[data-action]');
-  if (action?.dataset.studentName) {
-    selectedStudent = action.dataset.studentName;
-    if (action.dataset.action === 'checklist') renderStudentChecklist();
-    if (action.dataset.action === 'coding-profile') renderCodingProfile(state.codingStudents.find((row) => row.name === selectedStudent));
-    if (action.dataset.action === 'math-profile') renderMathProfile(state.mathStudents.find((row) => row.name === selectedStudent));
-  }
+  const target = event.target.closest('[data-profile], [data-course-profile], [data-today-profile], [data-action][data-student-course]');
+  if (!target || target.disabled) return;
+  const student = studentFromDataset(target.dataset);
+  const course = target.dataset.studentCourse;
+  if (!selectStudent(student, course)) { event.stopPropagation(); return; }
+  if (target.dataset.action === 'checklist') renderStudentChecklist();
+  else if (course === 'Coding') renderCodingProfile(student);
+  else if (course === 'Math') renderMathProfile(student);
+  else renderStudentProfile();
 });
+function todayRowFromDataset(dataset) {
+  const row = renderedTodayRows[Number(dataset.todayRow)];
+  return row && dailyLessonEditable(row, renderedTodayRows) && studentFromDataset(dataset) === row.student && dataset.studentCourse === row.type ? row : null;
+}
 content.addEventListener('change', (event) => {
   if (event.target.matches('[data-coding-start], [data-coding-end], [data-topic-learnt]')) {
-    const name = event.target.dataset.codingStart || event.target.dataset.codingEnd || event.target.dataset.topicLearnt;
-    const row = todayLessonRows().find((item) => item.type === 'Coding' && item.name === name);
+    const row = todayRowFromDataset(event.target.dataset);
     if (row) {
       const startLevel = event.target.dataset.codingStart ? event.target.value : row.startingLevel;
       const endLevel = event.target.dataset.codingEnd ? event.target.value : row.endingLevel;
       const learntTopic = event.target.dataset.topicLearnt ? event.target.value : row.learntTopic;
       saveDailyLessonDraft(row, { startingLevel: startLevel, endingLevel: endLevel, learntTopic });
-      const output = document.querySelector(`[data-coding-topics="${CSS.escape(name)}"]`);
+      const output = document.querySelector(`[data-coding-topics][data-today-row="${event.target.dataset.todayRow}"]`);
       if (output) output.textContent = codingTopicsForRange(row.student, startLevel, endLevel).join(', ') || 'Enter levels';
     }
   }
   if (event.target.matches('[data-carry-status]')) {
-    const student = state.robotStudents.find((row) => row.name === selectedStudent);
+    const student = selectedRobotStudent();
     if (student) { student.carryStatus = event.target.value; save('robot-students', state.robotStudents); renderStudentProfile(); }
   }
   if (event.target.matches('[data-carry-status-student]')) {
-    const student = state.robotStudents.find((row) => row.name === event.target.dataset.carryStatusStudent);
-    if (student) {
+    const row = todayRowFromDataset(event.target.dataset);
+    const student = row?.type === 'Robot' ? row.student : null;
+    if (student && row) {
       student.carryStatus = event.target.value;
-      const row = todayLessonRows().find((item) => item.type === 'Robot' && item.name === student.name && (!event.target.dataset.calendarEvent || item.calendarEventId === event.target.dataset.calendarEvent));
-      if (row) saveDailyLessonDraft(row, { carryStatus: event.target.value, quickNotes: row.notes });
+      row.carryStatus = event.target.value;
+      saveDailyLessonDraft(row, { carryStatus: event.target.value, quickNotes: row.notes });
       save('robot-students', state.robotStudents);
     }
   }
   if (event.target.matches('[data-tutor-student]')) {
-    const name = event.target.dataset.tutorStudent;
-    const robot = state.robotStudents.find((row) => row.name === name);
-    const coding = state.codingStudents.find((row) => row.name === name);
-    if (robot) { robot.tutor = event.target.value; robot.sourceRow.Tutor = event.target.value; save('robot-students', state.robotStudents); }
-    if (coding) { coding.tutor = event.target.value; save('coding-students', state.codingStudents); }
+    const row = todayRowFromDataset(event.target.dataset);
+    if (row) { row.student.tutor = event.target.value; row.student.sourceRow = { ...row.student.sourceRow, Tutor: event.target.value }; save(`${row.type.toLowerCase()}-students`, studentsForCourse(row.type)); }
   }
   if (event.target.matches('[data-lesson-notes]')) {
-    const row = todayLessonRows().find((item) => item.name === event.target.dataset.lessonNotes && (!event.target.dataset.calendarEvent || item.calendarEventId === event.target.dataset.calendarEvent));
+    const row = todayRowFromDataset(event.target.dataset);
     if (row?.lesson) {
+      row.notes = event.target.value;
       row.lesson.Remarks = event.target.value;
       saveDailyLessonDraft(row, { quickNotes: event.target.value, ...(row.type === 'Robot' ? { carryStatus: row.carryStatus } : {}) });
       if (!row.calendarEventId) {
@@ -2444,7 +2533,6 @@ workspaceData.then(async (value) => {
   const savedMathLessons = load('math-lessons', []);
   if (!liveSheetsMode && savedMathLessons.length) state.mathLessons = savedMathLessons;
   const savedItems = load('component-items', []);
-  const savedByKey = new Map(savedItems.map((row) => [`${row.student}:${row.item}`, row]));
   if (localWorkspaceAllowed && state.localBorrowingResetVersion) {
     const resetKey = 'icc-local-borrowing-reset-version';
     if (localStorage.getItem(resetKey) !== state.localBorrowingResetVersion) {
@@ -2454,7 +2542,12 @@ workspaceData.then(async (value) => {
     const savedBorrowings = load('borrowings', null);
     if (Array.isArray(savedBorrowings)) state.borrowings = savedBorrowings;
   }
-  state.componentItems = state.componentItems.map((row) => { const saved = savedByKey.get(`${row.student}:${row.item}`); return saved ? { ...row, studentQty: saved.studentQty, quantityStatus: quantityResult(row.requiredQty, saved.studentQty), sourceRow: { ...row.sourceRow, Notes: saved.sourceRow?.Notes || row.sourceRow?.Notes || '' } } : row; });
+  state.componentItems = state.componentItems.map((row) => {
+    const student = resolveStudentRecord(row, 'Robot');
+    const matches = student ? savedItems.filter((saved) => saved.item === row.item && belongsToStudent(saved, student)) : [];
+    const saved = matches.length === 1 ? matches[0] : null;
+    return saved ? { ...row, studentQty: saved.studentQty, quantityStatus: quantityResult(row.requiredQty, saved.studentQty), sourceRow: { ...row.sourceRow, Notes: saved.sourceRow?.Notes || row.sourceRow?.Notes || '' } } : row;
+  });
   const savedInventory = localWorkspaceAllowed ? load('inventory', []) : []; const savedInventoryByKey = new Map(savedInventory.map((row) => [`${row.Kit}:${row.Component}`, row]));
   state.inventory = state.inventory.map((row) => { const saved = savedInventoryByKey.get(`${row.Kit}:${row.Component}`); return saved ? { ...row, 'Total center qty': saved['Total center qty'], 'Last counted': saved['Last counted'] || row['Last counted'], Notes: saved.Notes || row.Notes } : row; });
   const savedProgressRaw = localWorkspaceAllowed && useSavedLocalWorkspaceEdits
