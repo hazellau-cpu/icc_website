@@ -84,6 +84,8 @@ When a student's previous Robot lesson records a robot as in progress and the ne
 
 Robot carry status changes are recorded with their time on the student's profile, alongside that student's borrowing and return history. Use **Record status** to log an unchanged choice for another visit; carrying components without the robot is a separate choice. Carry history begins when the feature is used and is not reconstructed from older statuses. A unique student ID is required. Carry history shares the `robot-students` storage limit of 512 KiB; save errors must be resolved rather than assuming a record was stored.
 
+Today's Students Quick Notes save on field change; **Save note** explicitly saves the current note for the selected lesson without creating a separate history entry.
+
 For automatic upgrades only, earlier Robot lessons also count when the robot matches exactly one current template entry and cannot be matched to any recorded previous pathway or its completed-robot snapshot. Earlier Coding lessons count only when their course identifies the new pathway, or when a CodeMonkey level identifies its part; generic CodeCombat level numbers remain in history without being credited. Earlier lessons on the upgrade date need a start time before the recorded upgrade time. Manually changed pathways keep their existing date cutoff.
 
 Using a separate dashboard spreadsheet is safer: when reusing the starter spreadsheet, the runtime service account requires Editor access to the whole file, and everyone with access to that file can see the dashboard data. Confirm the spreadsheet's existing sharing settings before storing dashboard data there.

@@ -134,6 +134,60 @@ test('duplicate daily lesson keys do not share drafts or accept edits', () => {
   assert.equal(app.run(`todayRowFromDataset({todayRow:'0',studentId:'M1',studentCourse:'Math'})`), null);
 });
 
+test('Save note stores the current field for the selected student and lesson', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.codingStudents = [{name:'Sam',studentId:'C1',course:'CS1',sourceRow:{}}];
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.robotLessons = [{'Lesson time':today(),'Student name':'Sam',studentId:'R1'}];
+    state.codingLessons = [{'Lesson time':today(),'Student (Coding)':'Sam',studentId:'C1'}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',studentId:'M1'}];
+    renderTodaysStudents();
+  `);
+  assert.equal((app.content.innerHTML.match(/data-record-note/g) || []).length, 3);
+  const dataset = { todayRow: '1', studentId: 'C1', studentCourse: 'Coding' };
+  const input = { dataset, value: 'Practised loops' };
+  await app.content.listeners.click[0]({ target: {
+    dataset, matches: (selector) => selector === '[data-record-note]',
+    closest: (selector) => selector === 'td' ? { querySelector: () => input } : null,
+  } });
+  assert.equal(app.run('state.codingLessons[0].Remarks'), 'Practised loops');
+  assert.equal(app.run('state.robotLessons[0].Remarks'), undefined);
+  assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-daily-lesson-drafts'))[0].quickNotes`), 'Practised loops');
+  assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-daily-lesson-drafts'))[0].studentId`), 'C1');
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Note saved/);
+});
+
+test('Save note rejects a field belonging to a different student', async () => {
+  const app = dashboard();
+  app.run(`
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}, {name:'Sam',studentId:'M2',course:'Math',sourceRow:{}}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',studentId:'M1'}, {'Lesson time':today(),'Student (Math)':'Sam',studentId:'M2'}];
+    renderTodaysStudents();
+  `);
+  const button = { todayRow:'0',studentId:'M1',studentCourse:'Math' };
+  const input = { dataset: { todayRow:'1',studentId:'M2',studentCourse:'Math' }, value:'Wrong student' };
+  await app.content.listeners.click[0]({ target: {
+    dataset: button, matches: (selector) => selector === '[data-record-note]',
+    closest: () => ({ querySelector: () => input }),
+  } });
+  assert.equal(app.run('state.dailyLessonDrafts.length'), 0);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not save the note/);
+});
+
+test('Save note reports storage failures', async () => {
+  const app = dashboard();
+  app.run(`
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',studentId:'M1'}];
+    renderTodaysStudents();
+    localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+  `);
+  assert.equal(await app.run(`saveTodayQuickNote(renderedTodayRows[0], 'Note')`), false);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not save the note: Storage unavailable/);
+});
+
 test('exam reminders require a unique, nonempty ID', () => {
   const app = dashboard();
   app.run(`

@@ -1215,7 +1215,7 @@ function saveDailyLessonDraft(row, changes) {
   const previous = findDailyLessonRecord(state.dailyLessonDrafts, row) || {};
   const record = { ...previous, ...changes, key, date: calendarEnabled ? calendarToday() : today(), studentId: jamesStudentIdOf(row.student), studentName: row.name, courseType: row.type, updatedAt: new Date().toISOString() };
   state.dailyLessonDrafts = [...state.dailyLessonDrafts.filter((item) => item !== previous && item.key !== key), record];
-  save('daily-lesson-drafts', state.dailyLessonDrafts);
+  return save('daily-lesson-drafts', state.dailyLessonDrafts);
 }
 
 function refreshDailyLessonRecords() {
@@ -1495,13 +1495,14 @@ function renderTodaysStudents() {
   const rowAttributes = (row) => ` data-today-row="${rows.indexOf(row)}"${studentAttributes(row.student, row.type)}`;
   const editableAttribute = (row) => dailyLessonEditable(row, rows) ? '' : ' disabled title="Multiple lessons need distinct event IDs before editing"';
   const carryEditableAttribute = (row) => jamesStudentIdOf(row.student) ? editableAttribute(row) : ' disabled title="A unique student ID is required to record carry status"';
+  const quickNoteControls = (row) => `<input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"><button class="mini-button" data-record-note${rowAttributes(row)}${editableAttribute(row)}>Save note</button>`;
   const profileButton = (row) => `<button class="student-link" data-today-profile${rowAttributes(row)} aria-label="View ${escapeHtml(row.type)} progress for ${escapeHtml(row.name)}"><span><strong>${text(row.name)}${borrowingWarningMarkup(row.student)}</strong><small>${text(jamesStudentIdOf(row.student) || 'Student ID unavailable')}</small></span></button>`;
   const borrowedCell = (student) => { const summary = borrowingSummary(student); return summary.length ? `<span class="borrowed-item-warning">${text(summary.join(' · '))}</span>` : '—'; };
-  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student${rowAttributes(row)}${carryEditableAttribute(row)}>${carryStatusOptions(row.carryStatus)}</select><button class="mini-button" data-record-carry${rowAttributes(row)}${carryEditableAttribute(row)}>Record status</button></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="checklist"${rowAttributes(row)}>Checklist</button></td></tr>`).join('');
+  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student${rowAttributes(row)}${carryEditableAttribute(row)}>${carryStatusOptions(row.carryStatus)}</select><button class="mini-button" data-record-carry${rowAttributes(row)}${carryEditableAttribute(row)}>Record status</button></td><td>${quickNoteControls(row)}</td><td><button class="mini-button" data-action="checklist"${rowAttributes(row)}>Checklist</button></td></tr>`).join('');
   const codingRows = sortedRows.filter(row => row.type === 'Coding').map(row => { const finished = Number(row.student.sourceRow?.["Today's Finished Level"] || 0); const lessons = state.codingProgress.filter((item) => studentRecordMatches(item, row.student));
     const topic = buildCodingDashboard(row.student, lessons).currentConcept || '—';
-    return `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-coding">Coding</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(finished || '—')}</td><td>${text(topic)}</td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="coding-profile"${rowAttributes(row)}>Open</button></td></tr>`; }).join('');
-  const mathRows = sortedRows.filter(row => row.type === 'Math').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-math">Math</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="math-profile"${rowAttributes(row)}>Open</button></td></tr>`).join('');
+    return `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-coding">Coding</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(finished || '—')}</td><td>${text(topic)}</td><td>${quickNoteControls(row)}</td><td><button class="mini-button" data-action="coding-profile"${rowAttributes(row)}>Open</button></td></tr>`; }).join('');
+  const mathRows = sortedRows.filter(row => row.type === 'Math').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-math">Math</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${quickNoteControls(row)}</td><td><button class="mini-button" data-action="math-profile"${rowAttributes(row)}>Open</button></td></tr>`).join('');
   const section = (title, headers, body, count) => { const type = title.split(' ')[0].toLowerCase(); return `<section class="today-student-section today-${type}"><div class="section-header compact"><div><span class="eyebrow">${title.toUpperCase()}</span><h2>${count} students</h2></div></div><div class="records today-table-wrap"><table class="data-table today-table-${type}"><thead><tr>${headers.map(header => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}"><div class="empty-state">No ${title.toLowerCase()} scheduled today.</div></td></tr>`}</tbody></table></div></section>`; };
   const currentCalendar = calendarEnabled && calendarState.status === 'ready' && calendarState.date === calendarToday();
   const unmatched = currentCalendar ? window.ICCLocalCalendar.matchEvents(calendarState.events, state).unmatched : [];
@@ -2383,6 +2384,17 @@ document.addEventListener('click', (event) => {
   if (action) handleAction(action);
 });
 content.addEventListener('click', async (event) => {
+  const noteButton = event.target.matches?.('[data-record-note]') ? event.target : null;
+  if (noteButton && !noteButton.disabled) {
+    const row = todayRowFromDataset(noteButton.dataset);
+    const input = noteButton.closest('td')?.querySelector('[data-lesson-notes]');
+    if (!row?.lesson || !input || todayRowFromDataset(input.dataset) !== row) {
+      setSaveStatus('Could not save the note: check the student and lesson.', true);
+      return;
+    }
+    await saveTodayQuickNote(row, input.value);
+    return;
+  }
   const recordButton = event.target.matches?.('[data-record-carry]') ? event.target : null;
   if (recordButton && !recordButton.disabled) {
     const row = todayRowFromDataset(recordButton.dataset);
@@ -2402,6 +2414,32 @@ content.addEventListener('click', async (event) => {
 function todayRowFromDataset(dataset) {
   const row = renderedTodayRows[Number(dataset.todayRow)];
   return row && dailyLessonEditable(row, renderedTodayRows) && studentFromDataset(dataset) === row.student && dataset.studentCourse === row.type ? row : null;
+}
+async function saveTodayQuickNote(row, value) {
+  if (!localWorkspaceAllowed && !iapAuthEnabled) {
+    setSaveStatus('Could not save the note: shared saving is unavailable.', true);
+    return false;
+  }
+  row.notes = value;
+  row.lesson.Remarks = value;
+  try {
+    const writes = [saveDailyLessonDraft(row, { quickNotes: value, ...(row.type === 'Robot' ? { carryStatus: row.carryStatus } : {}) })];
+    if (!row.calendarEventId) {
+      row.student.sourceRow = { ...(row.student.sourceRow || {}), Remarks: value };
+      writes.push(save(row.type === 'Robot' ? 'robot-lessons' : row.type === 'Coding' ? 'coding-lessons' : 'math-lessons', row.type === 'Robot' ? state.robotLessons : row.type === 'Coding' ? state.codingLessons : state.mathLessons));
+      writes.push(save(row.type === 'Math' ? 'math-students' : row.type === 'Coding' ? 'coding-students' : 'robot-students', row.type === 'Math' ? state.mathStudents : row.type === 'Coding' ? state.codingStudents : state.robotStudents));
+    }
+    const results = await Promise.allSettled(writes);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    if (localWorkspaceAllowed) setSaveStatus('Note saved in this browser.');
+    else if (iapAuthEnabled) setSaveStatus('Shared note saved.');
+    return true;
+  } catch (error) {
+    console.error('Unable to save quick note:', error);
+    setSaveStatus(`Could not save the note: ${error.message}`, true);
+    return false;
+  }
 }
 content.addEventListener('change', async (event) => {
   if (event.target.matches('[data-coding-start], [data-coding-end], [data-topic-learnt]')) {
@@ -2437,16 +2475,7 @@ content.addEventListener('change', async (event) => {
   }
   if (event.target.matches('[data-lesson-notes]')) {
     const row = todayRowFromDataset(event.target.dataset);
-    if (row?.lesson) {
-      row.notes = event.target.value;
-      row.lesson.Remarks = event.target.value;
-      saveDailyLessonDraft(row, { quickNotes: event.target.value, ...(row.type === 'Robot' ? { carryStatus: row.carryStatus } : {}) });
-      if (!row.calendarEventId) {
-        row.student.sourceRow = { ...(row.student.sourceRow || {}), Remarks: event.target.value };
-        save(row.type === 'Robot' ? 'robot-lessons' : row.type === 'Coding' ? 'coding-lessons' : 'math-lessons', row.type === 'Robot' ? state.robotLessons : row.type === 'Coding' ? state.codingLessons : state.mathLessons);
-        save(row.type === 'Math' ? 'math-students' : row.type === 'Coding' ? 'coding-students' : 'robot-students', row.type === 'Math' ? state.mathStudents : row.type === 'Coding' ? state.codingStudents : state.robotStudents);
-      }
-    }
+    if (row?.lesson) await saveTodayQuickNote(row, event.target.value);
   }
   if (event.target.matches('[data-checklist-qty]')) {
     const row = state.componentItems[Number(event.target.dataset.checklistQty)];

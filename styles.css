@@ -1234,6 +1234,8 @@ nav button:hover, nav button.active { background: rgba(99,240,214,.1); border-co
 .today-table-robot th:nth-child(9), .today-table-robot td:nth-child(9) { width: 110px; }
 .today-table-robot [data-carry-status-student] { display: block; box-sizing: border-box; max-width: 100%; }
 .today-table-robot [data-record-carry] { display: block; margin-top: 6px; white-space: nowrap; }
+.today-student-section .today-notes-input { display: block; box-sizing: border-box; width: 100%; max-width: 100%; }
+.today-student-section [data-record-note] { display: block; margin-top: 6px; white-space: nowrap; }
 .today-table-coding th:nth-child(4), .today-table-coding td:nth-child(4) { width: 150px; }
 .today-table-coding th:nth-child(5), .today-table-coding td:nth-child(5) { width: 130px; }
 .today-table-coding th:nth-child(6), .today-table-coding td:nth-child(6) { width: 260px; }
