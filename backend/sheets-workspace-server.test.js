@@ -98,6 +98,12 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   } else {
     assert.equal(workspace.starterRobotHistory, undefined);
   }
+  const carryHistory = [{ status: 'Take Components Home (No Robot)', recordedAt: '2026-12-31T12:00:00.000Z' }];
+  const carryWrite = await fetch(`${base}/workspace/edits/robot-students`, {
+    method: 'PUT', headers: { ...protectedHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 0, value: [{ name: 'Student A', studentId: 'A', carryHistory }] }),
+  });
+  assert.equal(carryWrite.status, 200);
   const write = await fetch(`${base}/workspace/edits/daily-lesson-drafts`, {
     method: 'PUT', headers: { ...protectedHeaders, 'Content-Type': 'application/json' },
     body: JSON.stringify({ expected_version: 0, value: [{ note: 'example' }] }),
@@ -105,6 +111,7 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   assert.equal(write.status, 200);
   const reload = await (await fetch(`${base}/workspace/bootstrap`, { headers: protectedHeaders })).json();
   assert.deepEqual(reload.sharedEdits['daily-lesson-drafts'].value, [{ note: 'example' }]);
+  assert.deepEqual(reload.sharedEdits['robot-students'].value[0].carryHistory, carryHistory);
   const otherHeaders = { ...protectedHeaders, 'x-workspace-editor': '22222222-2222-4222-8222-222222222222' };
   assert.equal((await fetch(`${base}/workspace/bootstrap`, { headers: otherHeaders })).status, 200);
   assert.equal((await fetch(`${base}/workspace/auto-upgrade`, { method: 'POST', headers: otherHeaders })).status, 423);

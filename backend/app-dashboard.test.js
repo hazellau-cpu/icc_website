@@ -25,7 +25,7 @@ function dashboard() {
     addEventListener() {}, setTimeout() {}, innerWidth: 1200, ICCLocalPathways: pathways,
   };
   const document = { querySelector: node, querySelectorAll: () => [], addEventListener() {} };
-  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date });
+  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date, clearTimeout() {}, setTimeout() {} });
   const source = fs.readFileSync(require.resolve('../app.js'), 'utf8').split('const workspaceData =')[0];
   vm.runInContext(source, context);
   return { run: (code) => vm.runInContext(code, context), content: node('#content') };
@@ -159,6 +159,99 @@ test('robot profile distinguishes inferred completions from explicit completion'
   `);
   assert.match(app.content.innerHTML, /Completed \(inferred from a later lesson on 2026-12-01 at 10:00; not explicitly recorded\)/);
   assert.match(app.content.innerHTML, /Second<\/strong><small>Completed<\/small>/);
+});
+
+test('carry status changes and unchanged confirmations are recorded for the correct student', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}, {name:'Sam',studentId:'R2',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.robotLessons = [{'Lesson time':today(),'Student name':'Sam',studentId:'R2'}];
+    renderTodaysStudents();
+  `);
+  assert.match(app.content.innerHTML, /Take Components Home \(No Robot\)/);
+  const dataset = { todayRow: '0', studentId: 'R2', studentCourse: 'Robot' };
+  await app.content.listeners.change[0]({ target: { dataset, value: 'Take Components Home (No Robot)',
+    matches: (selector) => selector === '[data-carry-status-student]' } });
+  await app.content.listeners.click[0]({ target: { dataset, matches: (selector) => selector === '[data-record-carry]' } });
+  assert.equal(app.run('state.robotStudents[0].carryHistory'), undefined);
+  assert.equal(app.run('state.robotStudents[1].carryHistory.length'), 2);
+  assert.equal(app.run('getCarryStatus(state.robotStudents[1])'), 'Take Components Home (No Robot)');
+  assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-robot-students'))[1].carryHistory.length`), 2);
+  app.run(`
+    window.merged = mergeSharedStudentEdits(
+      [{name:'Sam',studentId:'R1'}, {name:'Sam',studentId:'R2'}], state.robotStudents);
+  `);
+  assert.equal(app.run('window.merged[1].carryHistory.length'), 2);
+  assert.equal(app.run('getCarryStatus(window.merged[1])'), 'Take Components Home (No Robot)');
+});
+
+test('robot profiles show recorded carry choices and only the selected student’s borrowing history', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}, {name:'Sam',studentId:'R2',program:'AIKIRO Lv1',sourceRow:{}}];
+    state.componentItems = [{student:'Sam',studentId:'R1',item:'Part'}];
+    state.robotProgress = [{Student:'Sam',studentId:'R1',Robot:'One',Status:'Done'}];
+    state.borrowings = [
+      {studentId:'R1',borrower:'Sam',item:'Wheel',quantity:2,status:'Returned',sourceRow:{'Borrowed on':'2026-12-31','Returned on':'2027-01-02'}},
+      {studentId:'R2',borrower:'Sam',item:'Other student item',status:'Still borrowing'},
+      {borrower:'Sam',item:'Ambiguous item',status:'Still borrowing'}
+    ];
+  `);
+  await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Components Home (No Robot)')`);
+  app.run(`
+    selectStudent(state.robotStudents[0], 'Robot');
+    renderStudentProfile();
+  `);
+  assert.match(app.content.innerHTML, /Carry status history/);
+  assert.match(app.content.innerHTML, /Take Components Home \(No Robot\)/);
+  assert.match(app.content.innerHTML, /Borrowing history/);
+  assert.match(app.content.innerHTML, /Wheel/);
+  assert.match(app.content.innerHTML, /2027-01-02/);
+  assert.doesNotMatch(app.content.innerHTML, /Other student item|Ambiguous item/);
+  assert.match(app.content.innerHTML, /data-action="record-profile-carry"/);
+  await app.run(`handleAction('record-profile-carry')`);
+  assert.equal(app.run('state.robotStudents[0].carryHistory.length'), 2);
+});
+
+test('saving the active roster retains carry records for inactive and ambiguous students', () => {
+  const app = dashboard();
+  app.run(`
+    const saved = [
+      {name:'Active',studentId:'A',carryHistory:[{status:'Take Robot Home'}]},
+      {name:'Inactive',studentId:'I',carryHistory:[{status:'Leave Kit At Centre'}]},
+      {name:'Duplicate saved',studentId:'D',carryHistory:[{status:'Take Robot Home'}]},
+      {name:'Duplicate saved',studentId:'D',carryHistory:[{status:'Take Whole Kit Home'}]},
+      {name:'Legacy',carryHistory:[{status:'Leave Kit At Centre'}]}
+    ];
+    const current = [{name:'Active',studentId:'A',carryHistory:[{status:'Take Components Home (No Robot)'}]},
+      {name:'Duplicate active',studentId:'D'}, {name:'Legacy'}];
+    window.preserved = preserveSavedRobotStudents(current, saved);
+  `);
+  assert.equal(app.run('window.preserved.length'), 5);
+  assert.equal(app.run(`window.preserved.find((s) => s.studentId === 'A').carryHistory[0].status`), 'Take Components Home (No Robot)');
+  assert.equal(app.run(`window.preserved.find((s) => s.studentId === 'I').carryHistory[0].status`), 'Leave Kit At Centre');
+  assert.equal(app.run(`window.preserved.filter((s) => s.studentId === 'D').length`), 2);
+  assert.equal(app.run(`window.preserved.find((s) => s.name === 'Legacy').carryHistory.length`), 1);
+});
+
+test('carry history cannot be recorded without a unique student ID', async () => {
+  const app = dashboard();
+  app.run(`state.robotStudents = [{name:'Legacy',program:'AIKIRO Lv1',sourceRow:{}}]`);
+  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home')`), false);
+  assert.equal(app.run('state.robotStudents[0].carryHistory'), undefined);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /student ID/);
+});
+
+test('a failed carry-status save is reported and does not appear in history', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',carryStatus:'Leave Kit At Centre'}];
+    localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+  `);
+  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home')`), false);
+  assert.equal(app.run('state.robotStudents[0].carryStatus'), 'Leave Kit At Centre');
+  assert.equal(app.run('state.robotStudents[0].carryHistory.length'), 0);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not record carry status/);
 });
 
 test('a later explicit robot lesson supersedes an inferred completion label', () => {

@@ -274,7 +274,9 @@ const save = (key, value) => {
     return;
   }
   if (!iapAuthEnabled || ['borrowings', 'inventory'].includes(key)) return;
-  const snapshot = JSON.parse(JSON.stringify(value));
+  const persistedValue = key === 'robot-students' && liveSheetsMode
+    ? preserveSavedRobotStudents(value, sharedEdits[key]?.value || []) : value;
+  const snapshot = JSON.parse(JSON.stringify(persistedValue));
   const previous = sharedSaveQueues.get(key) || Promise.resolve();
   const write = previous.catch(() => {}).then(async () => {
     setSaveStatus('Saving shared changes…');
@@ -304,9 +306,26 @@ function mergeSharedStudentEdits(current, saved) {
     return {
       ...student,
       ...(previous.carryStatus !== undefined ? { carryStatus: previous.carryStatus } : {}),
+      ...(Array.isArray(previous.carryHistory) ? { carryHistory: previous.carryHistory } : {}),
       ...(previous.tutor !== undefined ? { tutor: previous.tutor } : {}),
     };
   });
+}
+function preserveSavedRobotStudents(current, saved) {
+  const identity = (student) => jamesStudentIdOf(student).toUpperCase();
+  const currentCount = (id) => current.filter((student) => identity(student) === id).length;
+  const savedCount = (id) => saved.filter((student) => identity(student) === id).length;
+  return [
+    ...current.filter((student) => {
+      const id = identity(student);
+      return id ? currentCount(id) === 1 && savedCount(id) <= 1
+        : !saved.some((previous) => !identity(previous) && studentNameKey(previous.name) === studentNameKey(student.name));
+    }),
+    ...saved.filter((student) => {
+      const id = identity(student);
+      return !id || currentCount(id) !== 1 || savedCount(id) > 1;
+    }),
+  ];
 }
 const load = (key, fallback) => {
   if (localWorkspaceAllowed && !useSavedLocalWorkspaceEdits) return fallback;
@@ -745,14 +764,15 @@ function checklistMarkup(student) {
 }
 function carryMarkup(student) {
   const status = getCarryStatus(student);
-  const config = status === 'Take Robot Home' ? ['carry-blue', 'home'] : status === 'Take Whole Kit Home' ? ['carry-orange', 'package'] : ['carry-green', 'warehouse'];
+  const config = status === 'Take Robot Home' ? ['carry-blue', 'home'] : ['Take Whole Kit Home', 'Take Components Home (No Robot)'].includes(status) ? ['carry-orange', 'package'] : ['carry-green', 'warehouse'];
   return `<select class="status-select ${config[0]}" data-carry-status-student="${escapeHtml(student.name)}"><option ${status === 'Take Robot Home' ? 'selected' : ''}>Take Robot Home</option><option ${status === 'Take Whole Kit Home' ? 'selected' : ''}>Take Whole Kit Home</option><option ${status === 'Leave Kit At Centre' ? 'selected' : ''}>Leave Kit At Centre</option></select><span class="carry-icon">${icon(config[1])}</span>`;
 }
 function carryMasterMarkup(student) {
   const record = latestRobotCarryRecord(student);
-  const status = record?.carryStatus || getCarryStatus(student);
-  const config = status === 'Take Robot Home' ? ['carry-blue', 'home'] : status === 'Take Whole Kit Home' ? ['carry-orange', 'package'] : ['carry-green', 'warehouse'];
-  return `<span class="carry-record ${config[0]}">${icon(config[1])}<span>${text(status)}</span>${record?.date ? `<small>${text(record.date)}</small>` : ''}</span>`;
+  const status = getCarryStatus(student);
+  const config = status === 'Take Robot Home' ? ['carry-blue', 'home'] : ['Take Whole Kit Home', 'Take Components Home (No Robot)'].includes(status) ? ['carry-orange', 'package'] : ['carry-green', 'warehouse'];
+  const date = student.carryHistory?.length ? carryRecordDate(student.carryHistory[student.carryHistory.length - 1]) : record?.date;
+  return `<span class="carry-record ${config[0]}">${icon(config[1])}<span>${text(status)}</span>${date ? `<small>${text(date)}</small>` : ''}</span>`;
 }
 function programmeLabel(value) {
   const clean = display(value);
@@ -831,12 +851,42 @@ function latestRobotCarryRecord(student) {
 }
 
 function getCarryStatus(student) {
+  if (student?.carryHistory?.length) return student.carryHistory[student.carryHistory.length - 1].status;
   return latestRobotCarryRecord(student)?.carryStatus || student?.carryStatus || 'Leave Kit At Centre';
+}
+
+const carryStatuses = ['Take Robot Home', 'Take Whole Kit Home', 'Take Components Home (No Robot)', 'Leave Kit At Centre'];
+function carryStatusOptions(selected) {
+  return carryStatuses.map((status) => `<option ${status === selected ? 'selected' : ''}>${text(status)}</option>`).join('');
+}
+function carryRecordDate(record) {
+  const date = new Date(record.recordedAt);
+  return Number.isNaN(date.getTime()) ? 'Date unavailable'
+    : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+async function recordCarryStatus(student, status) {
+  if (!jamesStudentIdOf(student) || !studentReference(student, 'Robot') || !carryStatuses.includes(status)) {
+    setSaveStatus('Cannot record carry status: check the student ID and selected status.', true);
+    return false;
+  }
+  const previousStatus = student.carryStatus;
+  const record = { status, recordedAt: new Date().toISOString() };
+  student.carryStatus = status;
+  student.carryHistory = [...(Array.isArray(student.carryHistory) ? student.carryHistory : []), record];
+  try {
+    await save('robot-students', state.robotStudents);
+    return true;
+  } catch (error) {
+    if (student.carryHistory.at(-1) === record) student.carryStatus = previousStatus;
+    student.carryHistory = student.carryHistory.filter((item) => item !== record);
+    setSaveStatus(`Could not record carry status: ${error.message}`, true);
+    return false;
+  }
 }
 
 function getCarryStatusClass(status) {
   if (status === 'Take Robot Home') return 'status-blue';
-  if (status === 'Take Whole Kit Home') return 'status-orange';
+  if (status === 'Take Whole Kit Home' || status === 'Take Components Home (No Robot)') return 'status-orange';
   return 'status-green';
 }
 
@@ -868,6 +918,14 @@ function borrowingSummary(student) {
     const item = row.item || source.Component || source['Component Name'] || 'Borrowed item';
     const quantity = row.quantity || source.Quantity || '—';
     return `${date} - ${item} * ${quantity}`;
+  });
+}
+
+function studentBorrowingHistory(student) {
+  const records = services?.BorrowingService.getBorrowingLogs?.() || state.borrowings || [];
+  return records.filter((row) => studentRecordMatches(row, student)).sort((left, right) => {
+    const date = (row) => String(row.borrowed_on || row.borrowedOn || row.sourceRow?.['Borrowed on'] || '');
+    return date(right).localeCompare(date(left));
   });
 }
 
@@ -1436,9 +1494,10 @@ function renderTodaysStudents() {
   const studentCount = (type) => new Set(rows.filter((row) => !type || row.type === type).map((row) => (jamesStudentIdOf(row.student) || row.name).toUpperCase())).size;
   const rowAttributes = (row) => ` data-today-row="${rows.indexOf(row)}"${studentAttributes(row.student, row.type)}`;
   const editableAttribute = (row) => dailyLessonEditable(row, rows) ? '' : ' disabled title="Multiple lessons need distinct event IDs before editing"';
+  const carryEditableAttribute = (row) => jamesStudentIdOf(row.student) ? editableAttribute(row) : ' disabled title="A unique student ID is required to record carry status"';
   const profileButton = (row) => `<button class="student-link" data-today-profile${rowAttributes(row)} aria-label="View ${escapeHtml(row.type)} progress for ${escapeHtml(row.name)}"><span><strong>${text(row.name)}${borrowingWarningMarkup(row.student)}</strong><small>${text(jamesStudentIdOf(row.student) || 'Student ID unavailable')}</small></span></button>`;
   const borrowedCell = (student) => { const summary = borrowingSummary(student); return summary.length ? `<span class="borrowed-item-warning">${text(summary.join(' · '))}</span>` : '—'; };
-  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student${rowAttributes(row)}${editableAttribute(row)}><option ${row.carryStatus === 'Take Robot Home' ? 'selected' : ''}>Take Robot Home</option><option ${row.carryStatus === 'Take Whole Kit Home' ? 'selected' : ''}>Take Whole Kit Home</option><option ${row.carryStatus === 'Leave Kit At Centre' ? 'selected' : ''}>Leave Kit At Centre</option></select></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="checklist"${rowAttributes(row)}>Checklist</button></td></tr>`).join('');
+  const robotRows = sortedRows.filter(row => row.type === 'Robot').map(row => `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-robot">Robot</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(nextRobotForStudent(row.student))}</td><td>${borrowedCell(row.student)}</td><td><select class="inline-input carry-status-select" data-carry-status-student${rowAttributes(row)}${carryEditableAttribute(row)}>${carryStatusOptions(row.carryStatus)}</select><button class="mini-button" data-record-carry${rowAttributes(row)}${carryEditableAttribute(row)}>Record status</button></td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="checklist"${rowAttributes(row)}>Checklist</button></td></tr>`).join('');
   const codingRows = sortedRows.filter(row => row.type === 'Coding').map(row => { const finished = Number(row.student.sourceRow?.["Today's Finished Level"] || 0); const lessons = state.codingProgress.filter((item) => studentRecordMatches(item, row.student));
     const topic = buildCodingDashboard(row.student, lessons).currentConcept || '—';
     return `<tr><td>${profileButton(row)}</td><td><span class="type-pill type-coding">Coding</span></td><td><span class="lesson-time">${text(row.lessonTime)}</span></td><td>${text(row.programme)}</td><td>${text(finished || '—')}</td><td>${text(topic)}</td><td><input class="inline-input today-notes-input" data-lesson-notes${rowAttributes(row)}${editableAttribute(row)} value="${escapeHtml(row.notes)}" placeholder="Quick note"></td><td><button class="mini-button" data-action="coding-profile"${rowAttributes(row)}>Open</button></td></tr>`; }).join('');
@@ -1458,6 +1517,7 @@ function renderTodaysStudents() {
   const examMarkup = robotExamRemindersMarkup();
   content.innerHTML = header("Today's Students", 'Daily workload for students with a lesson scheduled today.', calendarEnabled ? button('Refresh calendar', 'refresh-calendar', 'mini-button') : '') + `<div class="demo-banner">${calendarEnabled ? text(calendarNotice) : `Today's Date · ${today()}`}</div>
     <div class="today-panel">
+      <p class="table-hint">Changing a Robot carry status records it. If it is unchanged, select Record status for that visit.</p>
       <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${examMarkup}${unmatchedMarkup}${identityReviewMarkup}${duplicateLessonMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
   document.querySelectorAll('#conversionProgramme, #conversionStart, #conversionEnd').forEach((control) => control.oninput = control.onchange = () => {
     todayConversion.programme = document.querySelector('#conversionProgramme').value;
@@ -1609,6 +1669,9 @@ function renderStudentProfile() {
   const examReminder = student.studentId ? state.robotExamReminders.find((item) => item.studentId === student.studentId) : null;
   const totalRobots = Math.max(1, programmeProgress.length);
   const carryStatus = getCarryStatus(student);
+  const carryHistory = Array.isArray(student.carryHistory) ? [...student.carryHistory].reverse() : [];
+  const borrowingHistory = studentBorrowingHistory(student);
+  const carryDisabled = jamesStudentIdOf(student) ? '' : ' disabled title="A unique student ID is required to record carry status"';
   const lessons = robotLessonDates(student);
   const quickNoteHistory = finalizedQuickNotes(student, 'Robot');
   const demographics = studentDemographics(student);
@@ -1651,7 +1714,7 @@ function renderStudentProfile() {
   content.innerHTML = header(student.name, 'Operational view of the robot student’s current progress and what needs to be checked today.', button('← Students', 'students', 'mini-button')) + `
     <div class="robot-profile">
       <div class="robot-summary-card">
-        <div class="summary-header"><div class="student-meta"><span class="eyebrow">STUDENT</span><h2>${text(student.name)}${borrowingWarningMarkup(student)}</h2>${borrowingSummary(student).map((item) => `<div class="borrowing-details">${text(item)}</div>`).join('')}<div class="student-demographics"><span>YOB <strong>${text(demographics.yob)}</strong></span><span>AGE <strong>${text(demographics.age)}</strong></span></div></div><div class="summary-actions"><select class="summary-carry-select ${getCarryStatusClass(carryStatus)}" data-carry-status="${escapeHtml(student.name)}" aria-label="Robot Carry Status"><option ${carryStatus === 'Take Robot Home' ? 'selected' : ''}>Take Robot Home</option><option ${carryStatus === 'Take Whole Kit Home' ? 'selected' : ''}>Take Whole Kit Home</option><option ${carryStatus === 'Leave Kit At Centre' ? 'selected' : ''}>Leave Kit At Centre</option></select><button class="summary-checklist-button ${getCarryStatusClass(carryStatus)}" data-action="check-components">Open Checklist</button></div></div>
+        <div class="summary-header"><div class="student-meta"><span class="eyebrow">STUDENT</span><h2>${text(student.name)}${borrowingWarningMarkup(student)}</h2>${borrowingSummary(student).map((item) => `<div class="borrowing-details">${text(item)}</div>`).join('')}<div class="student-demographics"><span>YOB <strong>${text(demographics.yob)}</strong></span><span>AGE <strong>${text(demographics.age)}</strong></span></div></div><div class="summary-actions"><select class="summary-carry-select ${getCarryStatusClass(carryStatus)}" data-carry-status="${escapeHtml(student.name)}" aria-label="Robot Carry Status"${carryDisabled}>${carryStatusOptions(carryStatus)}</select><button class="mini-button" data-action="record-profile-carry"${carryDisabled}>Record status</button><button class="summary-checklist-button ${getCarryStatusClass(carryStatus)}" data-action="check-components">Open Checklist</button></div></div>
         <div class="summary-grid">
           <div class="summary-item"><span>Programme</span><strong>${text(programmeLabel(studentProgramme(student)))}</strong>${pathwayEditorButton(student, 'Robot')}</div>
           <div class="summary-item"><span>Current Robot</span><strong>${text(currentRobot)}</strong></div>
@@ -1668,6 +1731,8 @@ function renderStudentProfile() {
         </div></div>
       </div>
       ${completedPathwaysMarkup}${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
+      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Carry status history</h2></div><p>Changes are recorded automatically. Use Record status to confirm an unchanged status for another visit. History starts when this feature is used.</p>${carryHistory.length ? tableMarkup(['Recorded (Hong Kong time)', 'What went home'], carryHistory.map((record) => [text(carryRecordDate(record)), text(record.status)]), 'quick-note-table', false) : '<div class="empty-state">No carry status records yet.</div>'}</div>
+      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Borrowing history</h2></div>${borrowingHistory.length ? tableMarkup(['Borrowed on', 'Component', 'Quantity', 'Status', 'Returned on'], borrowingHistory.map((row) => [text(row.borrowed_on || row.borrowedOn || row.sourceRow?.['Borrowed on'] || 'Not recorded'), text(row.item || row.sourceRow?.Component || row.sourceRow?.['Component Name'] || '—'), text(row.quantity ?? row.sourceRow?.Quantity ?? '—'), text(row.status || row.sourceRow?.Status || 'Unknown'), text(row.returned_on || row.returnedOn || row.sourceRow?.['Returned on'] || '—')]), 'quick-note-table', false) : '<div class="empty-state">No borrowing records for this student.</div>'}</div>
       ${localLiveSheetsReady ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">GOOGLE SHEET · READ ONLY</span><h2>Robot lesson history</h2></div></div>${liveLessons.length ? table(['Date', 'Tutor', 'Robot', 'Status', 'Comment', 'Remarks'], liveLessons.map((lesson) => [text(lesson.sourceRow.Date), text(lesson.Tutor), text(lesson.sourceRow['Robot Name']), text(lesson.sourceRow['Progress Status']), text(lesson.sourceRow.Comment), text(lesson.Remarks)]), 'quick-note-table') : '<div class="empty-state">No live Robot lessons for this student.</div>'}</div>` : ''}
       <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">END-OF-DAY NOTES</span><h2>Quick Note History</h2></div></div>${quickNoteHistory.length ? table(['Date', 'Tutor', 'Note'], quickNoteHistory.map((record) => [text(record.date), text(record.tutor || 'Not recorded'), text(record.quickNotes || '—')]), 'quick-note-table') : '<div class="empty-state">No finalized quick notes for this student yet.</div>'}</div>
     </div>`;
@@ -2306,6 +2371,7 @@ function handleAction(action) {
   }
   if (action === 'change-programme') openForm('Change programme', [{ label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { const student = selectedRobotStudent(); if (student) { replaceStudentProgramme(student, data.program); renderStudentProfile(); } });
   if (action === 'check-components') { const student = selectedRobotStudent(); const items = state.componentItems.filter((row) => belongsToStudent(row, student)); const valid = items.length > 0 && items.every((row) => row.studentQty !== ''); if (student) student.sourceRow.Check = valid ? 'Checked' : 'Not yet checked'; renderStudentChecklist(); }
+  if (action === 'record-profile-carry') { const student = selectedRobotStudent(); if (student) return recordCarryStatus(student, getCarryStatus(student)).then((saved) => { if (saved && selectedRobotStudent() === student) renderStudentProfile(); }); }
   if (action.startsWith('view:')) { activeView = action.slice(5); render(); }
   if (action.startsWith('library:')) showLibrary(action.slice(8));
   if (action.startsWith('library-section:')) showLibrarySection(action.slice(16));
@@ -2316,7 +2382,13 @@ document.addEventListener('click', (event) => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (action) handleAction(action);
 });
-content.addEventListener('click', (event) => {
+content.addEventListener('click', async (event) => {
+  const recordButton = event.target.matches?.('[data-record-carry]') ? event.target : null;
+  if (recordButton && !recordButton.disabled) {
+    const row = todayRowFromDataset(recordButton.dataset);
+    if (row?.type === 'Robot') await recordCarryStatus(row.student, row.carryStatus);
+    return;
+  }
   const target = event.target.closest('[data-profile], [data-course-profile], [data-today-profile], [data-action][data-student-course]');
   if (!target || target.disabled) return;
   const student = studentFromDataset(target.dataset);
@@ -2331,7 +2403,7 @@ function todayRowFromDataset(dataset) {
   const row = renderedTodayRows[Number(dataset.todayRow)];
   return row && dailyLessonEditable(row, renderedTodayRows) && studentFromDataset(dataset) === row.student && dataset.studentCourse === row.type ? row : null;
 }
-content.addEventListener('change', (event) => {
+content.addEventListener('change', async (event) => {
   if (event.target.matches('[data-coding-start], [data-coding-end], [data-topic-learnt]')) {
     const row = todayRowFromDataset(event.target.dataset);
     if (row) {
@@ -2345,16 +2417,18 @@ content.addEventListener('change', (event) => {
   }
   if (event.target.matches('[data-carry-status]')) {
     const student = selectedRobotStudent();
-    if (student) { student.carryStatus = event.target.value; save('robot-students', state.robotStudents); renderStudentProfile(); }
+    if (student) { await recordCarryStatus(student, event.target.value); if (selectedRobotStudent() === student) renderStudentProfile(); }
   }
   if (event.target.matches('[data-carry-status-student]')) {
     const row = todayRowFromDataset(event.target.dataset);
     const student = row?.type === 'Robot' ? row.student : null;
     if (student && row) {
-      student.carryStatus = event.target.value;
+      if (!await recordCarryStatus(student, event.target.value)) {
+        event.target.value = row.carryStatus;
+        return;
+      }
       row.carryStatus = event.target.value;
       saveDailyLessonDraft(row, { carryStatus: event.target.value, quickNotes: row.notes });
-      save('robot-students', state.robotStudents);
     }
   }
   if (event.target.matches('[data-tutor-student]')) {
