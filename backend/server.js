@@ -422,6 +422,12 @@ const server = http.createServer(async (request, response) => {
     if (sheetsHandled) return undefined;
   }
   if (healthRequest) return send(response, 200, { status: 'ok', service: 'icc-backend' });
+  if (['GET', 'HEAD'].includes(request.method)
+    && ['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].includes(requestUrl.pathname)) {
+    response.writeHead(404, { 'Cache-Control': 'public, max-age=3600' });
+    response.end();
+    return undefined;
+  }
   if (await serveStatic(request, response, url.pathname)) return undefined;
   if (iapAuthenticator) {
     const sheetsHandled = await sheetsReadRouter.handle(request, response, requestUrl, readJson);

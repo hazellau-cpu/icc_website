@@ -61,6 +61,14 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const protectedHeaders = { 'x-goog-iap-jwt-assertion': 'valid', 'x-workspace-editor': '11111111-1111-4111-8111-111111111111' };
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const icon of ['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png']) {
+    assert.equal((await fetch(`${origin}${icon}`)).status, 401);
+    for (const method of ['GET', 'HEAD']) {
+      assert.equal((await fetch(`${origin}${icon}`, { method, headers: protectedHeaders })).status, 404);
+    }
+  }
+  assert.equal((await fetch(`${base}/not-implemented`, { headers: protectedHeaders })).status, 501);
   assert.equal((await fetch(`${base}/workspace/bootstrap`)).status, 401);
   const initial = await fetch(`${base}/workspace/bootstrap`, { headers: protectedHeaders });
   assert.equal(initial.status, 200);
