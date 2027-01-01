@@ -315,6 +315,8 @@ test('carry status changes and unchanged confirmations are recorded for the corr
   await app.content.listeners.click[0]({ target: { dataset, matches: (selector) => selector === '[data-record-carry]' } });
   assert.equal(app.run('state.robotStudents[0].carryHistory'), undefined);
   assert.equal(app.run('state.robotStudents[1].carryHistory.length'), 2);
+  assert.match(app.run('state.robotStudents[1].carryHistory[0].date'), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(app.run('state.robotStudents[1].carryHistory[0].recordedAt'), undefined);
   assert.equal(app.run('getCarryStatus(state.robotStudents[1])'), 'Take Components Home (No Robot)');
   assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-robot-students'))[1].carryHistory.length`), 2);
   app.run(`
@@ -354,10 +356,10 @@ test('robot profiles show recorded carry choices and only the selected studentâ€
   assert.equal(app.run('state.robotStudents[0].carryHistory.length'), 2);
 });
 
-test('existing date-only carry records display the visit date and actual recording time', () => {
+test('carry history displays visit dates only, including legacy timestamp records', () => {
   const app = dashboard();
-  assert.match(app.run(`carryRecordDate({visitDate:'2026-12-31',recordedAt:'2027-01-01T02:33:00.000Z'})`),
-    /^2026-12-31 \(date only; recorded 1 Jan 2027(?:,| at) 10:33\)$/);
+  assert.equal(app.run(`carryRecordDate({visitDate:'2026-12-31',recordedAt:'2027-01-01T02:33:00.000Z'})`), '2026-12-31');
+  assert.equal(app.run(`carryRecordDate({recordedAt:'2027-01-01T02:33:00.000Z'})`), '1 Jan 2027');
 });
 
 test('saving the active roster retains carry records for inactive and ambiguous students', () => {

@@ -870,10 +870,10 @@ function carryStatusOptions(selected) {
   return carryStatuses.map((status) => `<option ${status === selected ? 'selected' : ''}>${text(status)}</option>`).join('');
 }
 function carryRecordDate(record) {
+  if (record.visitDate || /^\d{4}-\d{2}-\d{2}$/.test(record.date || '')) return record.visitDate || record.date;
   const date = new Date(record.recordedAt);
-  const recorded = Number.isNaN(date.getTime()) ? 'time unavailable'
-    : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium', timeStyle: 'short' }).format(date);
-  return record.visitDate ? `${record.visitDate} (date only; recorded ${recorded})` : recorded;
+  return Number.isNaN(date.getTime()) ? 'Date unavailable'
+    : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium' }).format(date);
 }
 async function recordCarryStatus(student, status) {
   if (!jamesStudentIdOf(student) || !studentReference(student, 'Robot') || !carryStatuses.includes(status)) {
@@ -885,7 +885,7 @@ async function recordCarryStatus(student, status) {
     return false;
   }
   const previousStatus = student.carryStatus;
-  const record = { status, recordedAt: new Date().toISOString() };
+  const record = { status, date: calendarToday() };
   student.carryStatus = status;
   student.carryHistory = [...(Array.isArray(student.carryHistory) ? student.carryHistory : []), record];
   try {
@@ -1764,7 +1764,7 @@ function renderStudentProfile() {
         </div></div>
       </div>
       ${completedPathwaysMarkup}${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
-      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Carry status history</h2></div><p>Changes are recorded automatically. Use Record status to confirm an unchanged status for another visit. History starts when this feature is used.</p>${carryHistory.length ? tableMarkup(['Visit date / recorded (Hong Kong time)', 'What went home'], carryHistory.map((record) => [text(carryRecordDate(record)), text(record.status)]), 'quick-note-table', false) : '<div class="empty-state">No carry status records yet.</div>'}</div>
+      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Carry status history</h2></div><p>Changes are recorded automatically. Use Record status to confirm an unchanged status for another visit. History starts when this feature is used.</p>${carryHistory.length ? tableMarkup(['Visit date (Hong Kong)', 'What went home'], carryHistory.map((record) => [text(carryRecordDate(record)), text(record.status)]), 'quick-note-table', false) : '<div class="empty-state">No carry status records yet.</div>'}</div>
       <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Borrowing history</h2></div>${borrowingHistory.length ? tableMarkup(['Borrowed on', 'Component', 'Quantity', 'Status', 'Returned on'], borrowingHistory.map((row) => [text(row.borrowed_on || row.borrowedOn || row.sourceRow?.['Borrowed on'] || 'Not recorded'), text(row.item || row.sourceRow?.Component || row.sourceRow?.['Component Name'] || '—'), text(row.quantity ?? row.sourceRow?.Quantity ?? '—'), text(row.status || row.sourceRow?.Status || 'Unknown'), text(row.returned_on || row.returnedOn || row.sourceRow?.['Returned on'] || '—')]), 'quick-note-table', false) : '<div class="empty-state">No borrowing records for this student.</div>'}</div>
       ${localLiveSheetsReady ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">GOOGLE SHEET · READ ONLY</span><h2>Robot lesson history</h2></div></div>${liveLessons.length ? table(['Date', 'Tutor', 'Robot', 'Status', 'Comment', 'Remarks'], liveLessons.map((lesson) => [text(lesson.sourceRow.Date), text(lesson.Tutor), text(lesson.sourceRow['Robot Name']), text(lesson.sourceRow['Progress Status']), text(lesson.sourceRow.Comment), text(lesson.Remarks)]), 'quick-note-table') : '<div class="empty-state">No live Robot lessons for this student.</div>'}</div>` : ''}
       ${quickNoteHistoryMarkup(student, 'Robot')}
