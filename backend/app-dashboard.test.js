@@ -349,39 +349,15 @@ test('robot profiles show recorded carry choices and only the selected studentâ€
   assert.match(app.content.innerHTML, /2027-01-02/);
   assert.doesNotMatch(app.content.innerHTML, /Other student item|Ambiguous item/);
   assert.match(app.content.innerHTML, /data-action="record-profile-carry"/);
-  assert.match(app.content.innerHTML, /data-action="record-dated-carry"/);
+  assert.doesNotMatch(app.content.innerHTML, /data-action="record-dated-carry"/);
   await app.run(`handleAction('record-profile-carry')`);
   assert.equal(app.run('state.robotStudents[0].carryHistory.length'), 2);
 });
 
-test('a dated carry record preserves its visit date without inventing a visit time', async () => {
+test('existing date-only carry records display the visit date and actual recording time', () => {
   const app = dashboard();
-  app.run(`state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}]`);
-  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Components Home (No Robot)', {visitDate:'2026-12-31'})`), true);
-  assert.equal(app.run(`getCarryStatus(state.robotStudents[0])`), 'Take Components Home (No Robot)');
-  assert.equal(app.run(`state.robotStudents[0].carryHistory[0].visitDate`), '2026-12-31');
-  assert.match(app.run(`carryRecordDate(state.robotStudents[0].carryHistory[0])`), /^2026-12-31 \(date only; recorded /);
-  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home', {visitDate:'2999-01-01'})`), false);
-  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home', {visitDate:'2026-02-30'})`), false);
-  assert.equal(app.run(`state.robotStudents[0].carryHistory.length`), 1);
-});
-
-test('the past-visit form records the selected student and closes after a successful save', async () => {
-  const app = dashboard();
-  app.run(`
-    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
-    selectStudent(state.robotStudents[0], 'Robot');
-    openDatedCarryForm(state.robotStudents[0]);
-    window.notice = { hidden:true, textContent:'' };
-    window.submitButton = { disabled:false };
-    document.querySelector('#recordForm').querySelector = (selector) => selector === '[role="alert"]' ? window.notice : window.submitButton;
-    FormData = class { *[Symbol.iterator]() { yield ['visitDate','2026-12-31']; yield ['status','Take Robot Home']; } };
-  `);
-  assert.match(app.run(`document.querySelector('#recordForm').innerHTML`), /also updates the student's current carry status/);
-  await app.run(`document.querySelector('#recordForm').onsubmit({preventDefault(){}})`);
-  assert.equal(app.run(`getCarryStatus(state.robotStudents[0])`), 'Take Robot Home');
-  assert.equal(app.run(`state.robotStudents[0].carryHistory[0].visitDate`), '2026-12-31');
-  assert.equal(app.run(`document.querySelector('#modalBackdrop').hidden`), true);
+  assert.match(app.run(`carryRecordDate({visitDate:'2026-12-31',recordedAt:'2027-01-01T02:33:00.000Z'})`),
+    /^2026-12-31 \(date only; recorded 1 Jan 2027(?:,| at) 10:33\)$/);
 });
 
 test('saving the active roster retains carry records for inactive and ambiguous students', () => {
