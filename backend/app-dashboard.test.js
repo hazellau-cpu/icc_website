@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
 const pathways = require('../local-pathways');
 
-function dashboard() {
+function dashboard({ remote = false, fetch: fetchImpl } = {}) {
   const nodes = new Map();
   function node(selector) {
     if (!nodes.has(selector)) nodes.set(selector, {
@@ -21,11 +21,12 @@ function dashboard() {
     return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: (key) => data.delete(key) };
   };
   const window = {
-    location: { hostname: 'localhost', origin: 'http://localhost' },
+    location: remote ? { hostname: 'dashboard.example.test', origin: 'https://dashboard.example.test' } : { hostname: 'localhost', origin: 'http://localhost' },
     addEventListener() {}, setTimeout() {}, innerWidth: 1200, ICCLocalPathways: pathways,
+    ...(remote ? { ICC_AUTH_MODE: 'iap', ICC_API_BASE_URL: '/api', ICC_LIVE_SHEETS: true } : {}),
   };
   const document = { querySelector: node, querySelectorAll: () => [], addEventListener() {} };
-  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date, clearTimeout() {}, setTimeout() {} });
+  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date, AbortController, fetch: fetchImpl, clearTimeout() {}, setTimeout() {} });
   const source = fs.readFileSync(require.resolve('../app.js'), 'utf8').split('const workspaceData =')[0];
   vm.runInContext(source, context);
   return { run: (code) => vm.runInContext(code, context), content: node('#content') };
@@ -134,7 +135,7 @@ test('duplicate daily lesson keys do not share drafts or accept edits', () => {
   assert.equal(app.run(`todayRowFromDataset({todayRow:'0',studentId:'M1',studentCourse:'Math'})`), null);
 });
 
-test('Save note stores the current field for the selected student and lesson', async () => {
+test('Save note adds multiple history entries for the selected student and lesson', async () => {
   const app = dashboard();
   app.run(`
     state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
@@ -156,7 +157,28 @@ test('Save note stores the current field for the selected student and lesson', a
   assert.equal(app.run('state.robotLessons[0].Remarks'), undefined);
   assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-daily-lesson-drafts'))[0].quickNotes`), 'Practised loops');
   assert.equal(app.run(`JSON.parse(localStorage.getItem('icc-daily-lesson-drafts'))[0].studentId`), 'C1');
-  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Note saved/);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Note recorded/);
+  input.value = 'Practised functions';
+  await app.content.listeners.click[0]({ target: {
+    dataset, matches: (selector) => selector === '[data-record-note]',
+    closest: (selector) => selector === 'td' ? { querySelector: () => input } : null,
+  } });
+  app.run(`state.dailyLessonDrafts = JSON.parse(localStorage.getItem('icc-daily-lesson-drafts'))`);
+  assert.equal(app.run(`state.dailyLessonDrafts.filter((r) => r.kind === 'quick-note-entry').length`), 2);
+  const history = app.run(`quickNoteHistoryMarkup(state.codingStudents[0], 'Coding')`);
+  assert.match(history, /Practised loops/);
+  assert.match(history, /Practised functions/);
+  assert.doesNotMatch(app.run(`quickNoteHistoryMarkup(state.robotStudents[0], 'Robot')`), /Practised loops|Practised functions/);
+  app.run(`
+    state.dailyLessonFinalizations = [{key:dailyLessonKey(renderedTodayRows[1]), date:today(), studentId:'C1',
+      studentName:'Sam', courseType:'Coding', quickNotes:'Practised functions', finalizedAt:new Date(Date.now() + 1000).toISOString()}];
+  `);
+  assert.equal((app.run(`quickNoteHistoryMarkup(state.codingStudents[0], 'Coding')`).match(/Practised functions/g) || []).length, 1);
+  app.run(`state.dailyLessonFinalizations[0].finalizedAt = '2000-01-01T00:00:00.000Z'`);
+  assert.equal((app.run(`quickNoteHistoryMarkup(state.codingStudents[0], 'Coding')`).match(/Practised functions/g) || []).length, 2);
+  app.run(`renderCodingProfile(state.codingStudents[0])`);
+  assert.match(app.content.innerHTML, /Practised loops/);
+  assert.match(app.content.innerHTML, /Practised functions/);
 });
 
 test('Save note rejects a field belonging to a different student', async () => {
@@ -176,7 +198,7 @@ test('Save note rejects a field belonging to a different student', async () => {
   assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not save the note/);
 });
 
-test('Save note reports storage failures', async () => {
+test('Save note reports storage failures without adding a history entry', async () => {
   const app = dashboard();
   app.run(`
     state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
@@ -184,8 +206,72 @@ test('Save note reports storage failures', async () => {
     renderTodaysStudents();
     localStorage.setItem = () => { throw new Error('Storage unavailable'); };
   `);
-  assert.equal(await app.run(`saveTodayQuickNote(renderedTodayRows[0], 'Note')`), false);
-  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not save the note: Storage unavailable/);
+  assert.equal(await app.run(`recordTodayQuickNote(renderedTodayRows[0], 'Note')`), false);
+  assert.equal(app.run(`state.dailyLessonDrafts.filter((r) => r.kind === 'quick-note-entry').length`), 0);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Could not record the note: Storage unavailable/);
+});
+
+test('concurrent note entries survive reloads while shared writes are pending', async () => {
+  const requests = [];
+  let releaseFirst;
+  const firstRequest = new Promise((resolve) => { releaseFirst = resolve; });
+  const app = dashboard({ remote: true, fetch: async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) await firstRequest;
+    return { status: 200, ok: true, headers: { get: () => 'application/json' },
+      json: async () => ({ version: requests.length }) };
+  } });
+  app.run(`
+    sheetsWorkspaceMode = true;
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',studentId:'M1'}];
+    renderTodaysStudents();
+  `);
+  const first = app.run(`recordTodayQuickNote(renderedTodayRows[0], 'First')`);
+  await Promise.resolve();
+  app.run('refreshDailyLessonRecords()');
+  assert.equal(app.run(`state.dailyLessonDrafts.filter((r) => r.kind === 'quick-note-entry').length`), 1);
+  assert.doesNotMatch(app.run(`quickNoteHistoryMarkup(state.mathStudents[0], 'Math')`), /First/);
+  const second = app.run(`recordTodayQuickNote(renderedTodayRows[0], 'Second')`);
+  const history = {};
+  app.content.querySelector = (selector) => selector === '[data-quick-note-history]' ? history : null;
+  app.run(`selectStudent(state.mathStudents[0], 'Math')`);
+  releaseFirst();
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  assert.match(history.outerHTML, /First/);
+  assert.match(history.outerHTML, /Second/);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].expected_version, 1);
+  assert.equal(requests[1].value.filter((r) => r.kind === 'quick-note-entry').length, 2);
+});
+
+test('a failed shared note write blocks queued note snapshots until refresh', async () => {
+  let requests = 0;
+  const app = dashboard({ remote: true, fetch: async () => {
+    requests += 1;
+    return { status: 503, ok: false, headers: { get: () => 'application/json' },
+      json: async () => ({ detail: 'Storage unavailable' }) };
+  } });
+  app.run(`
+    sheetsWorkspaceMode = true;
+    state.mathStudents = [{name:'Sam',studentId:'M1',course:'Math',sourceRow:{}}];
+    state.mathLessons = [{'Lesson time':today(),'Student (Math)':'Sam',studentId:'M1'}];
+    renderTodaysStudents();
+  `);
+  const first = app.run(`recordTodayQuickNote(renderedTodayRows[0], 'First')`);
+  const second = app.run(`recordTodayQuickNote(renderedTodayRows[0], 'Second')`);
+  assert.equal(await first, false);
+  assert.equal(await second, false);
+  assert.equal(requests, 1);
+  assert.equal(app.run(`state.dailyLessonDrafts.filter((r) => r.kind === 'quick-note-entry').length`), 0);
+  assert.match(app.run(`document.querySelector('#workspaceSaveStatus').textContent`), /Refresh before retrying/);
+});
+
+test('blank notes cannot create history entries', async () => {
+  const app = dashboard();
+  assert.equal(await app.run(`recordTodayQuickNote({}, '  ')`), false);
+  assert.equal(app.run('state.dailyLessonDrafts.length'), 0);
 });
 
 test('exam reminders require a unique, nonempty ID', () => {
@@ -263,8 +349,39 @@ test('robot profiles show recorded carry choices and only the selected studentâ€
   assert.match(app.content.innerHTML, /2027-01-02/);
   assert.doesNotMatch(app.content.innerHTML, /Other student item|Ambiguous item/);
   assert.match(app.content.innerHTML, /data-action="record-profile-carry"/);
+  assert.match(app.content.innerHTML, /data-action="record-dated-carry"/);
   await app.run(`handleAction('record-profile-carry')`);
   assert.equal(app.run('state.robotStudents[0].carryHistory.length'), 2);
+});
+
+test('a dated carry record preserves its visit date without inventing a visit time', async () => {
+  const app = dashboard();
+  app.run(`state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}]`);
+  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Components Home (No Robot)', {visitDate:'2026-12-31'})`), true);
+  assert.equal(app.run(`getCarryStatus(state.robotStudents[0])`), 'Take Components Home (No Robot)');
+  assert.equal(app.run(`state.robotStudents[0].carryHistory[0].visitDate`), '2026-12-31');
+  assert.match(app.run(`carryRecordDate(state.robotStudents[0].carryHistory[0])`), /^2026-12-31 \(date only; recorded /);
+  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home', {visitDate:'2999-01-01'})`), false);
+  assert.equal(await app.run(`recordCarryStatus(state.robotStudents[0], 'Take Robot Home', {visitDate:'2026-02-30'})`), false);
+  assert.equal(app.run(`state.robotStudents[0].carryHistory.length`), 1);
+});
+
+test('the past-visit form records the selected student and closes after a successful save', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [{name:'Sam',studentId:'R1',program:'AIKIRO Lv1',sourceRow:{}}];
+    selectStudent(state.robotStudents[0], 'Robot');
+    openDatedCarryForm(state.robotStudents[0]);
+    window.notice = { hidden:true, textContent:'' };
+    window.submitButton = { disabled:false };
+    document.querySelector('#recordForm').querySelector = (selector) => selector === '[role="alert"]' ? window.notice : window.submitButton;
+    FormData = class { *[Symbol.iterator]() { yield ['visitDate','2026-12-31']; yield ['status','Take Robot Home']; } };
+  `);
+  assert.match(app.run(`document.querySelector('#recordForm').innerHTML`), /also updates the student's current carry status/);
+  await app.run(`document.querySelector('#recordForm').onsubmit({preventDefault(){}})`);
+  assert.equal(app.run(`getCarryStatus(state.robotStudents[0])`), 'Take Robot Home');
+  assert.equal(app.run(`state.robotStudents[0].carryHistory[0].visitDate`), '2026-12-31');
+  assert.equal(app.run(`document.querySelector('#modalBackdrop').hidden`), true);
 });
 
 test('saving the active roster retains carry records for inactive and ambiguous students', () => {

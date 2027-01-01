@@ -56,6 +56,8 @@ let sharedEdits = {};
 let sheetsWorkspaceMode = false;
 const sharedEditVersions = {};
 const sharedSaveQueues = new Map();
+const pendingSharedWrites = new Map();
+const pendingQuickNoteEntries = new Set();
 const localWorkspaceDataVersionKey = 'icc-local-workspace-data-version';
 const useSavedLocalWorkspaceEdits = localWorkspaceAllowed
   && localStorage.getItem(localWorkspaceDataVersionKey) === 'james-paid-v1';
@@ -278,7 +280,9 @@ const save = (key, value) => {
     ? preserveSavedRobotStudents(value, sharedEdits[key]?.value || []) : value;
   const snapshot = JSON.parse(JSON.stringify(persistedValue));
   const previous = sharedSaveQueues.get(key) || Promise.resolve();
-  const write = previous.catch(() => {}).then(async () => {
+  pendingSharedWrites.set(key, (pendingSharedWrites.get(key) || 0) + 1);
+  const ready = key === 'daily-lesson-drafts' ? previous : previous.catch(() => {});
+  const write = ready.then(async () => {
     setSaveStatus('Saving shared changes…');
     const response = await apiRequest(`/workspace/edits/${encodeURIComponent(key)}`, 'PUT', {
       expected_version: sharedEditVersions[key] || 0,
@@ -289,6 +293,12 @@ const save = (key, value) => {
     setSaveStatus('Shared changes saved.');
   });
   sharedSaveQueues.set(key, write);
+  const finished = () => {
+    const remaining = pendingSharedWrites.get(key) - 1;
+    if (remaining) pendingSharedWrites.set(key, remaining);
+    else pendingSharedWrites.delete(key);
+  };
+  write.then(finished, finished);
   write.catch((error) => {
     console.error(`Unable to save shared workspace edit "${key}":`, error);
     setSaveStatus(`Could not save changes: ${error.message}`, true);
@@ -861,16 +871,29 @@ function carryStatusOptions(selected) {
 }
 function carryRecordDate(record) {
   const date = new Date(record.recordedAt);
-  return Number.isNaN(date.getTime()) ? 'Date unavailable'
+  const recorded = Number.isNaN(date.getTime()) ? 'time unavailable'
     : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return record.visitDate ? `${record.visitDate} (date only; recorded ${recorded})` : recorded;
 }
-async function recordCarryStatus(student, status) {
+async function recordCarryStatus(student, status, { visitDate } = {}) {
   if (!jamesStudentIdOf(student) || !studentReference(student, 'Robot') || !carryStatuses.includes(status)) {
     setSaveStatus('Cannot record carry status: check the student ID and selected status.', true);
     return false;
   }
+  if (visitDate) {
+    const date = new Date(`${visitDate}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDate) || Number.isNaN(date.getTime())
+      || date.toISOString().slice(0, 10) !== visitDate || visitDate > calendarToday()) {
+      setSaveStatus('Cannot record carry status: choose a valid visit date no later than today.', true);
+      return false;
+    }
+  }
+  if (!localWorkspaceAllowed && !iapAuthEnabled) {
+    setSaveStatus('Cannot record carry status: shared saving is unavailable.', true);
+    return false;
+  }
   const previousStatus = student.carryStatus;
-  const record = { status, recordedAt: new Date().toISOString() };
+  const record = { status, recordedAt: new Date().toISOString(), ...(visitDate ? { visitDate } : {}) };
   student.carryStatus = status;
   student.carryHistory = [...(Array.isArray(student.carryHistory) ? student.carryHistory : []), record];
   try {
@@ -1219,13 +1242,31 @@ function saveDailyLessonDraft(row, changes) {
 }
 
 function refreshDailyLessonRecords() {
-  state.dailyLessonDrafts = load('daily-lesson-drafts', state.dailyLessonDrafts);
-  state.dailyLessonFinalizations = load('daily-lesson-finalizations', state.dailyLessonFinalizations);
+  if (!pendingSharedWrites.has('daily-lesson-drafts')) state.dailyLessonDrafts = load('daily-lesson-drafts', state.dailyLessonDrafts);
+  if (!pendingSharedWrites.has('daily-lesson-finalizations')) state.dailyLessonFinalizations = load('daily-lesson-finalizations', state.dailyLessonFinalizations);
 }
 
 function finalizedQuickNotes(student, courseType) {
   refreshDailyLessonRecords();
   return state.dailyLessonFinalizations.filter((record) => record.courseType === courseType && studentRecordMatches({ ...record, name: record.studentName }, student)).sort((left, right) => right.date.localeCompare(left.date));
+}
+
+function quickNoteHistoryMarkup(student, courseType) {
+  const finalized = finalizedQuickNotes(student, courseType);
+  const entries = state.dailyLessonDrafts.filter((record) => record.kind === 'quick-note-entry'
+    && !pendingQuickNoteEntries.has(record.key) && record.courseType === courseType
+    && studentRecordMatches({ ...record, name: record.studentName }, student));
+  const notes = [...entries, ...finalized.filter((record) => {
+    if (!record.quickNotes) return false;
+    const latestEntry = record.finalizedAt && entries
+      .filter((entry) => entry.lessonKey === record.key && entry.recordedAt <= record.finalizedAt)
+      .reduce((latest, entry) => !latest || entry.recordedAt >= latest.recordedAt ? entry : latest, null);
+    return !latestEntry || latestEntry.quickNotes !== record.quickNotes;
+  })]
+    .sort((left, right) => String(right.date || '').localeCompare(String(left.date || ''))
+      || String(right.recordedAt || right.finalizedAt || '').localeCompare(String(left.recordedAt || left.finalizedAt || '')));
+  const timestamp = (record) => record.recordedAt ? carryRecordDate(record) : record.date;
+  return `<div class="profile-panel quick-note-history" data-quick-note-history><div class="section-header compact"><h2>Quick Note History</h2></div>${notes.length ? tableMarkup(['Date and time (Hong Kong)', 'Tutor', 'Note'], notes.map((record) => [text(timestamp(record)), text(record.tutor || 'Not recorded'), text(record.quickNotes)]), 'quick-note-table', false) : '<div class="empty-state">No saved quick notes for this student yet.</div>'}</div>`;
 }
 
 function studentLessonSchedule(student, courseType) {
@@ -1518,7 +1559,7 @@ function renderTodaysStudents() {
   const examMarkup = robotExamRemindersMarkup();
   content.innerHTML = header("Today's Students", 'Daily workload for students with a lesson scheduled today.', calendarEnabled ? button('Refresh calendar', 'refresh-calendar', 'mini-button') : '') + `<div class="demo-banner">${calendarEnabled ? text(calendarNotice) : `Today's Date · ${today()}`}</div>
     <div class="today-panel">
-      <p class="table-hint">Changing a Robot carry status records it. If it is unchanged, select Record status for that visit.</p>
+      <p class="table-hint">Changing a Robot carry status records it. If it is unchanged, select Record status for that visit. Save note adds an entry to the student's history; replace the text to add another.</p>
       <div class="dashboard-strip"><div><strong>${studentCount()}</strong><span>Students Today</span></div><div><strong>${studentCount('Robot')}</strong><span>Robot</span></div><div><strong>${studentCount('Coding')}</strong><span>Coding</span></div><div><strong>${studentCount('Math')}</strong><span>Math</span></div></div>${examMarkup}${unmatchedMarkup}${identityReviewMarkup}${duplicateLessonMarkup}<section class="conversion-panel"><div class="section-header compact"><div><span class="eyebrow">CODING CURRICULUM TOOL</span><h2>Level conversion</h2></div><span class="table-hint">Independent lookup · not linked to a student</span></div><div class="conversion-grid"><label>Programme<select id="conversionProgramme">${[...new Set(state.curriculum.map((item) => item['Program name']).filter(Boolean))].sort().map((programme) => `<option ${programme === todayConversion.programme ? 'selected' : ''}>${text(programme)}</option>`).join('')}</select></label><label>Starting level<input id="conversionStart" type="number" min="1" value="${escapeHtml(todayConversion.start)}"></label><label>Ending level<input id="conversionEnd" type="number" min="1" value="${escapeHtml(todayConversion.end)}"></label><output id="conversionTopics">${text(codingTopicsForRange({ course: todayConversion.programme }, todayConversion.start, todayConversion.end).join(', ') || 'Enter a starting and ending level')}</output></div></section>${section('Robot students',['Student Name','Student Type','Lesson Time','Programme','Next robot','Borrowed item','Robot Carry Status','Quick Notes','Checklist'],robotRows,studentCount('Robot'))}${section('Coding students',['Student Name','Student Type','Lesson Time','Programme','Last Finished Level','Current Topic','Quick Notes','Actions'],codingRows,studentCount('Coding'))}${section('Math students',['Student Name','Student Type','Lesson Time','Quick Notes','Actions'],mathRows,studentCount('Math'))}</div>`;
   document.querySelectorAll('#conversionProgramme, #conversionStart, #conversionEnd').forEach((control) => control.oninput = control.onchange = () => {
     todayConversion.programme = document.querySelector('#conversionProgramme').value;
@@ -1674,7 +1715,6 @@ function renderStudentProfile() {
   const borrowingHistory = studentBorrowingHistory(student);
   const carryDisabled = jamesStudentIdOf(student) ? '' : ' disabled title="A unique student ID is required to record carry status"';
   const lessons = robotLessonDates(student);
-  const quickNoteHistory = finalizedQuickNotes(student, 'Robot');
   const demographics = studentDemographics(student);
   const liveLessons = localLiveSheetsReady ? state.robotLessons.filter((lesson) => studentRecordMatches(lesson, student))
     .sort((left, right) => String(right.sourceRow?.Date || '').localeCompare(String(left.sourceRow?.Date || ''))) : [];
@@ -1715,7 +1755,7 @@ function renderStudentProfile() {
   content.innerHTML = header(student.name, 'Operational view of the robot student’s current progress and what needs to be checked today.', button('← Students', 'students', 'mini-button')) + `
     <div class="robot-profile">
       <div class="robot-summary-card">
-        <div class="summary-header"><div class="student-meta"><span class="eyebrow">STUDENT</span><h2>${text(student.name)}${borrowingWarningMarkup(student)}</h2>${borrowingSummary(student).map((item) => `<div class="borrowing-details">${text(item)}</div>`).join('')}<div class="student-demographics"><span>YOB <strong>${text(demographics.yob)}</strong></span><span>AGE <strong>${text(demographics.age)}</strong></span></div></div><div class="summary-actions"><select class="summary-carry-select ${getCarryStatusClass(carryStatus)}" data-carry-status="${escapeHtml(student.name)}" aria-label="Robot Carry Status"${carryDisabled}>${carryStatusOptions(carryStatus)}</select><button class="mini-button" data-action="record-profile-carry"${carryDisabled}>Record status</button><button class="summary-checklist-button ${getCarryStatusClass(carryStatus)}" data-action="check-components">Open Checklist</button></div></div>
+        <div class="summary-header"><div class="student-meta"><span class="eyebrow">STUDENT</span><h2>${text(student.name)}${borrowingWarningMarkup(student)}</h2>${borrowingSummary(student).map((item) => `<div class="borrowing-details">${text(item)}</div>`).join('')}<div class="student-demographics"><span>YOB <strong>${text(demographics.yob)}</strong></span><span>AGE <strong>${text(demographics.age)}</strong></span></div></div><div class="summary-actions"><select class="summary-carry-select ${getCarryStatusClass(carryStatus)}" data-carry-status="${escapeHtml(student.name)}" aria-label="Robot Carry Status"${carryDisabled}>${carryStatusOptions(carryStatus)}</select><button class="mini-button" data-action="record-profile-carry"${carryDisabled}>Record status</button><button class="mini-button" data-action="record-dated-carry"${carryDisabled}>Record past visit</button><button class="summary-checklist-button ${getCarryStatusClass(carryStatus)}" data-action="check-components">Open Checklist</button></div></div>
         <div class="summary-grid">
           <div class="summary-item"><span>Programme</span><strong>${text(programmeLabel(studentProgramme(student)))}</strong>${pathwayEditorButton(student, 'Robot')}</div>
           <div class="summary-item"><span>Current Robot</span><strong>${text(currentRobot)}</strong></div>
@@ -1732,10 +1772,10 @@ function renderStudentProfile() {
         </div></div>
       </div>
       ${completedPathwaysMarkup}${previousRobotsMarkup}${savedProgressMarkup}${preservedRobotsMarkup}
-      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Carry status history</h2></div><p>Changes are recorded automatically. Use Record status to confirm an unchanged status for another visit. History starts when this feature is used.</p>${carryHistory.length ? tableMarkup(['Recorded (Hong Kong time)', 'What went home'], carryHistory.map((record) => [text(carryRecordDate(record)), text(record.status)]), 'quick-note-table', false) : '<div class="empty-state">No carry status records yet.</div>'}</div>
+      <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Carry status history</h2></div><p>Changes are recorded automatically. Use Record status to confirm an unchanged status, or Record past visit to enter an earlier date and update the current status. History starts when this feature is used.</p>${carryHistory.length ? tableMarkup(['Visit date / recorded (Hong Kong time)', 'What went home'], carryHistory.map((record) => [text(carryRecordDate(record)), text(record.status)]), 'quick-note-table', false) : '<div class="empty-state">No carry status records yet.</div>'}</div>
       <div class="profile-panel quick-note-history"><div class="section-header compact"><h2>Borrowing history</h2></div>${borrowingHistory.length ? tableMarkup(['Borrowed on', 'Component', 'Quantity', 'Status', 'Returned on'], borrowingHistory.map((row) => [text(row.borrowed_on || row.borrowedOn || row.sourceRow?.['Borrowed on'] || 'Not recorded'), text(row.item || row.sourceRow?.Component || row.sourceRow?.['Component Name'] || '—'), text(row.quantity ?? row.sourceRow?.Quantity ?? '—'), text(row.status || row.sourceRow?.Status || 'Unknown'), text(row.returned_on || row.returnedOn || row.sourceRow?.['Returned on'] || '—')]), 'quick-note-table', false) : '<div class="empty-state">No borrowing records for this student.</div>'}</div>
       ${localLiveSheetsReady ? `<div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">GOOGLE SHEET · READ ONLY</span><h2>Robot lesson history</h2></div></div>${liveLessons.length ? table(['Date', 'Tutor', 'Robot', 'Status', 'Comment', 'Remarks'], liveLessons.map((lesson) => [text(lesson.sourceRow.Date), text(lesson.Tutor), text(lesson.sourceRow['Robot Name']), text(lesson.sourceRow['Progress Status']), text(lesson.sourceRow.Comment), text(lesson.Remarks)]), 'quick-note-table') : '<div class="empty-state">No live Robot lessons for this student.</div>'}</div>` : ''}
-      <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">END-OF-DAY NOTES</span><h2>Quick Note History</h2></div></div>${quickNoteHistory.length ? table(['Date', 'Tutor', 'Note'], quickNoteHistory.map((record) => [text(record.date), text(record.tutor || 'Not recorded'), text(record.quickNotes || '—')]), 'quick-note-table') : '<div class="empty-state">No finalized quick notes for this student yet.</div>'}</div>
+      ${quickNoteHistoryMarkup(student, 'Robot')}
     </div>`;
   document.querySelector('#editPathway')?.addEventListener('click', () => openPathwayEditor(student, 'Robot', renderStudentProfile));
   document.querySelectorAll('[data-progress]').forEach((item) => item.onclick = () => {
@@ -1907,7 +1947,6 @@ function renderCodingProfile(student) {
   const history = codingLessonHistory(student);
   const dashboard = buildCodingDashboard(student, lessons);
   const lessonSchedule = studentLessonSchedule(student, 'Coding');
-  const quickNoteHistory = finalizedQuickNotes(student, 'Coding');
   const demographics = studentDemographics(student);
 
   const historyCell = (value) => `<span>${escapeHtml(String(value ?? '') || '—')}</span>`;
@@ -2010,7 +2049,7 @@ function renderCodingProfile(student) {
             </div>
           </div>`}
       <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">LESSON HISTORY</span><h2>Coding lesson history</h2></div></div>${historyMarkup}</div>
-      <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">END-OF-DAY NOTES</span><h2>Quick Note History</h2></div></div>${quickNoteHistory.length ? table(['Date', 'Tutor', 'Note'], quickNoteHistory.map((record) => [text(record.date), text(record.tutor || 'Not recorded'), text(record.quickNotes || '—')]), 'quick-note-table') : '<div class="empty-state">No finalized quick notes for this student yet.</div>'}</div>
+      ${quickNoteHistoryMarkup(student, 'Coding')}
     </div>
   `;
   document.querySelector('#editPathway')?.addEventListener('click', () => openPathwayEditor(student, 'Coding', () => renderCodingProfile(student)));
@@ -2019,7 +2058,6 @@ function renderCodingProfile(student) {
 
 function renderMathProfile(student) {
   const lessonSchedule = studentLessonSchedule(student, 'Math');
-  const quickNoteHistory = finalizedQuickNotes(student, 'Math');
   const demographics = studentDemographics(student);
   const progressHistory = state.mathLessons.map((lesson) => {
     const source = lesson.sourceRow || {};
@@ -2048,7 +2086,7 @@ function renderMathProfile(student) {
         </div>
       </div></div>
       <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">MATH PROGRESS</span><h2>Progress history</h2></div></div>${progressHistoryMarkup}</div>
-      <div class="profile-panel quick-note-history"><div class="section-header compact"><div><span class="eyebrow">END-OF-DAY NOTES</span><h2>Quick Note History</h2></div></div>${quickNoteHistory.length ? table(['Date', 'Tutor', 'Note'], quickNoteHistory.map((record) => [text(record.date), text(record.tutor || 'Not recorded'), text(record.quickNotes || '—')]), 'quick-note-table') : '<div class="empty-state">No finalized quick notes for this student yet.</div>'}</div>
+      ${quickNoteHistoryMarkup(student, 'Math')}
     </div>`;
   document.querySelector('#editPathway')?.addEventListener('click', () => openPathwayEditor(student, 'Math', () => renderMathProfile(student)));
   loadNextCalendarLesson(student, 'Math');
@@ -2215,6 +2253,36 @@ function openForm(title, fields, submit) {
   document.querySelector('#modalBackdrop').hidden = false;
   document.querySelector('#recordForm').onsubmit = (event) => { event.preventDefault(); submit(Object.fromEntries(new FormData(event.target))); document.querySelector('#modalBackdrop').hidden = true; };
 }
+function openDatedCarryForm(student) {
+  document.querySelector('#modalTitle').textContent = `Record past visit for ${student.name}`;
+  const form = document.querySelector('#recordForm');
+  form.innerHTML = `<p>This also updates the student's current carry status. The visit time will not be assumed.</p><label>Visit date (Hong Kong)<input name="visitDate" type="date" max="${calendarToday()}" required></label><label>What went home<select name="status" required>${carryStatusOptions(getCarryStatus(student))}</select></label><div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save past visit and update current status</button>`;
+  document.querySelector('#modalBackdrop').hidden = false;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    const notice = form.querySelector('[role="alert"]');
+    if (selectedRobotStudent() !== student || !data.visitDate) {
+      notice.hidden = false;
+      notice.textContent = 'Check the student and select a visit date.';
+      return;
+    }
+    const submitButton = form.querySelector('button[type="submit"]');
+    submitButton.disabled = true;
+    try {
+      if (!await recordCarryStatus(student, data.status, { visitDate: data.visitDate })) {
+        notice.hidden = false;
+        notice.textContent = 'Could not save the visit. Check the date and save status.';
+        return;
+      }
+      document.querySelector('#modalBackdrop').hidden = true;
+      setSaveStatus('Past visit recorded and current carry status updated.');
+      if (selectedRobotStudent() === student) renderStudentProfile();
+    } finally {
+      submitButton.disabled = false;
+    }
+  };
+}
 function openBorrowingForm(studentOptions) {
   document.querySelector('#modalTitle').textContent = 'Log borrowing';
   document.querySelector('#recordForm').innerHTML = `<label>Student<select name="student" id="borrowStudent" required>${studentOptions}</select></label><label>Borrowed component<select name="component" id="borrowComponent" required></select></label><label>Quantity<select name="quantity" required>${Array.from({ length: sheetsWorkspaceMode ? 20 : 21 }, (_, index) => sheetsWorkspaceMode ? index + 1 : index).map((value) => `<option value="${value}">${value}</option>`).join('')}</select></label><div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save borrowing</button>`;
@@ -2373,6 +2441,7 @@ function handleAction(action) {
   if (action === 'change-programme') openForm('Change programme', [{ label: 'Programme', name: 'program', type: 'select', options: [...new Set(state.robotPrograms.map((row) => row.Program))].map((program) => `<option>${text(program)}</option>`).join(''), required: true }], (data) => { const student = selectedRobotStudent(); if (student) { replaceStudentProgramme(student, data.program); renderStudentProfile(); } });
   if (action === 'check-components') { const student = selectedRobotStudent(); const items = state.componentItems.filter((row) => belongsToStudent(row, student)); const valid = items.length > 0 && items.every((row) => row.studentQty !== ''); if (student) student.sourceRow.Check = valid ? 'Checked' : 'Not yet checked'; renderStudentChecklist(); }
   if (action === 'record-profile-carry') { const student = selectedRobotStudent(); if (student) return recordCarryStatus(student, getCarryStatus(student)).then((saved) => { if (saved && selectedRobotStudent() === student) renderStudentProfile(); }); }
+  if (action === 'record-dated-carry') { const student = selectedRobotStudent(); if (student) openDatedCarryForm(student); }
   if (action.startsWith('view:')) { activeView = action.slice(5); render(); }
   if (action.startsWith('library:')) showLibrary(action.slice(8));
   if (action.startsWith('library-section:')) showLibrarySection(action.slice(16));
@@ -2392,7 +2461,9 @@ content.addEventListener('click', async (event) => {
       setSaveStatus('Could not save the note: check the student and lesson.', true);
       return;
     }
-    await saveTodayQuickNote(row, input.value);
+    noteButton.disabled = true;
+    try { await recordTodayQuickNote(row, input.value); }
+    finally { noteButton.disabled = false; }
     return;
   }
   const recordButton = event.target.matches?.('[data-record-carry]') ? event.target : null;
@@ -2414,6 +2485,48 @@ content.addEventListener('click', async (event) => {
 function todayRowFromDataset(dataset) {
   const row = renderedTodayRows[Number(dataset.todayRow)];
   return row && dailyLessonEditable(row, renderedTodayRows) && studentFromDataset(dataset) === row.student && dataset.studentCourse === row.type ? row : null;
+}
+async function recordTodayQuickNote(row, value) {
+  const note = String(value).trim();
+  if (!note) {
+    setSaveStatus('Enter a Quick Note before saving.', true);
+    return false;
+  }
+  if (!localWorkspaceAllowed && !iapAuthEnabled) {
+    setSaveStatus('Could not save the note: shared saving is unavailable.', true);
+    return false;
+  }
+  const key = dailyLessonKey(row);
+  const previous = findDailyLessonRecord(state.dailyLessonDrafts, row);
+  const recordedAt = new Date().toISOString();
+  const date = calendarEnabled ? calendarToday() : today();
+  const studentId = jamesStudentIdOf(row.student);
+  const draft = { ...previous, key, date, studentId, studentName: row.name, courseType: row.type, quickNotes: note, updatedAt: recordedAt };
+  const entry = { key: `quick-note|${crypto.randomUUID()}`, kind: 'quick-note-entry', lessonKey: key, date, studentId, studentName: row.name, courseType: row.type, tutor: row.tutor || '', quickNotes: note, recordedAt };
+  state.dailyLessonDrafts = [...state.dailyLessonDrafts.filter((item) => item !== previous && item.key !== key), draft, entry];
+  pendingQuickNoteEntries.add(entry.key);
+  row.notes = note;
+  row.lesson.Remarks = note;
+  try {
+    await save('daily-lesson-drafts', state.dailyLessonDrafts);
+  } catch (error) {
+    pendingQuickNoteEntries.delete(entry.key);
+    state.dailyLessonDrafts = state.dailyLessonDrafts.filter((item) => item !== entry);
+    if (state.dailyLessonDrafts.includes(draft)) {
+      state.dailyLessonDrafts = state.dailyLessonDrafts.filter((item) => item !== draft);
+      if (previous) state.dailyLessonDrafts.push(previous);
+    }
+    console.error('Unable to record quick note:', error);
+    setSaveStatus(`Could not record the note: ${error.message}${localWorkspaceAllowed ? '' : '. Refresh before retrying'}`, true);
+    return false;
+  }
+  pendingQuickNoteEntries.delete(entry.key);
+  setSaveStatus(localWorkspaceAllowed ? 'Note recorded in this browser.' : 'Note recorded in student history.');
+  const history = content.querySelector('[data-quick-note-history]');
+  if (history && selectedStudent?.course === row.type && resolveStudentRecord(selectedStudent.reference, row.type) === row.student) {
+    history.outerHTML = quickNoteHistoryMarkup(row.student, row.type);
+  }
+  return true;
 }
 async function saveTodayQuickNote(row, value) {
   if (!localWorkspaceAllowed && !iapAuthEnabled) {
