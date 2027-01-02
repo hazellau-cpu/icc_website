@@ -65,7 +65,7 @@ test('ROBOKIT borrowing offers the full catalog while other kits keep checklist 
     window.robokitChoices = borrowingComponentsFor(state.robotStudents[0]).map((row) => row.Component);
     window.aikiroChoices = borrowingComponentsFor(state.robotStudents[1]).map((row) => row.item);
   `);
-  assert.equal(app.run('window.robokitChoices.length'), 26);
+  assert.equal(app.run('window.robokitChoices.length'), 27);
   assert.ok(app.run(`window.robokitChoices.includes('Support 40mm')`));
   assert.deepEqual(Array.from(app.run('window.aikiroChoices')), ['AIKIRO checklist part']);
 });

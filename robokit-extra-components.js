@@ -26,6 +26,7 @@
     'Special bolt',
     'Support 30mm',
     'L6x6',
+    'S hook',
   ];
   const key = (kit, name) => `${String(kit || '').trim().toUpperCase()}|${String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')}`;
 

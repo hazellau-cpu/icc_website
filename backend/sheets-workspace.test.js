@@ -60,13 +60,13 @@ test('builds a Sheet-backed workspace with libraries, pathway and live progress'
 test('adds unspecified ROBOKIT borrowing parts without assigning level requirements', () => {
   const result = buildWorkspace(libraries, {}, sheetData);
   const added = result.inventory.filter((item) => item['Component ID'].startsWith('RBK-EXTRA-'));
-  assert.equal(added.length, 26);
+  assert.equal(added.length, 27);
   assert.deepEqual(added.map((item) => item.Component), [
     'Cap nut', 'S nut', 'Support 5mm', 'Support 7mm', 'Support 10mm', 'Support 15mm',
     'Support 20mm', 'Support 25mm', 'Support 35mm', 'Support 40mm', 'CPU guide', 'Pin head',
     'Frame 3 hole', 'Frame 4 hole', 'Frame 5 hole', 'Frame 8 hole', 'Option frame',
     'Frame with battle weapon G', 'Frame with battle weapon I', 'Frame with battle weapon J',
-    'Frame with battle weapon T', 'Nut', 'Bolt', 'Special bolt', 'Support 30mm', 'L6x6',
+    'Frame with battle weapon T', 'Nut', 'Bolt', 'Special bolt', 'Support 30mm', 'L6x6', 'S hook',
   ]);
   assert.ok(added.every((item) => item.Kit === 'ROBOKIT'
     && Array.from({ length: 8 }, (_, index) => item[`Lv${index + 1} total`]).every((quantity) => quantity === '')));
@@ -106,6 +106,12 @@ test('accepts a ROBOKIT borrowing for a newly catalogued component', async () =>
   });
   assert.equal(response.status, 201);
   assert.equal(response.value.componentId, 'RBK-EXTRA-0001');
+  const hook = await call('POST', '/borrowings', {
+    borrower: 'Student C', studentId: 'C', item: 'S hook',
+    sourceRow: { Kit: 'ROBOKIT', Quantity: '1', 'Borrowed on': '2027-01-02' },
+  });
+  assert.equal(hook.status, 201);
+  assert.equal(hook.value.item, 'S hook');
 });
 
 test('identifies which spreadsheet read failed during bootstrap', async () => {
