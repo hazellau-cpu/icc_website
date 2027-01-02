@@ -57,6 +57,57 @@ test('builds a Sheet-backed workspace with libraries, pathway and live progress'
   assert.equal(result.inventory[0]['Total center qty'], '');
 });
 
+test('adds unspecified ROBOKIT borrowing parts without assigning level requirements', () => {
+  const result = buildWorkspace(libraries, {}, sheetData);
+  const added = result.inventory.filter((item) => item['Component ID'].startsWith('RBK-EXTRA-'));
+  assert.equal(added.length, 26);
+  assert.deepEqual(added.map((item) => item.Component), [
+    'Cap nut', 'S nut', 'Support 5mm', 'Support 7mm', 'Support 10mm', 'Support 15mm',
+    'Support 20mm', 'Support 25mm', 'Support 35mm', 'Support 40mm', 'CPU guide', 'Pin head',
+    'Frame 3 hole', 'Frame 4 hole', 'Frame 5 hole', 'Frame 8 hole', 'Option frame',
+    'Frame with battle weapon G', 'Frame with battle weapon I', 'Frame with battle weapon J',
+    'Frame with battle weapon T', 'Nut', 'Bolt', 'Special bolt', 'Support 30mm', 'L6x6',
+  ]);
+  assert.ok(added.every((item) => item.Kit === 'ROBOKIT'
+    && Array.from({ length: 8 }, (_, index) => item[`Lv${index + 1} total`]).every((quantity) => quantity === '')));
+  assert.ok(added.every((item) => !result.componentItems.some((row) => row.componentId === item['Component ID'])));
+  assert.ok(result.componentLibrary.some((item) => item.Component === 'Cap nut' && item.Kit === 'ROBOKIT'));
+});
+
+test('completes partially existing catalog entries without duplicating or changing their IDs', () => {
+  const lib = structuredClone(libraries);
+  lib.inventory.push({ 'Component ID': 'CAP-1', Component: 'Cap nut', Kit: 'ROBOKIT' });
+  lib.componentLibrary.push({ 'Component ID': 'SNUT-1', Component: 'S nut', Kit: 'ROBOKIT' });
+  const result = buildWorkspace(lib, {}, sheetData);
+  assert.equal(result.inventory.filter((item) => item.Component === 'Cap nut').length, 1);
+  assert.equal(result.inventory.find((item) => item.Component === 'Cap nut')['Component ID'], 'CAP-1');
+  assert.equal(result.componentLibrary.find((item) => item.Component === 'Cap nut')['Component ID'], 'CAP-1');
+  assert.equal(result.inventory.find((item) => item.Component === 'S nut')['Component ID'], 'SNUT-1');
+});
+
+test('exposes extra ROBOKIT inventory in the API and preserves recorded stock', async () => {
+  const { call, router } = fixture();
+  const inventory = await call('GET', '/centre-inventory');
+  const part = inventory.value.items.find((item) => item.Component === 'Support 30mm');
+  assert.ok(part);
+  assert.equal((await call('PATCH', `/centre-inventory/${part.inventory_id}`, { 'Total center qty': 4 })).status, 200);
+  assert.equal((await call('GET', '/centre-inventory')).value.items.find((item) => item.Component === 'Support 30mm')['Total center qty'], 4);
+  assert.equal((await router.bootstrap()).inventory.find((item) => item.Component === 'Support 30mm')['Total center qty'], 4);
+  assert.ok((await call('GET', '/components')).value.components.some((item) => item.Component === 'Support 30mm'));
+});
+
+test('accepts a ROBOKIT borrowing for a newly catalogued component', async () => {
+  const source = structuredClone(sheetData);
+  source.students.push({ values: { 'Student ID': 'C', Name: 'Student C', 'Course type': 'ROBOKIT Lv1', 'Paid Status': 'Paid' } });
+  const { call } = fixture(source);
+  const response = await call('POST', '/borrowings', {
+    borrower: 'Student C', studentId: 'C', item: 'Cap nut',
+    sourceRow: { Kit: 'ROBOKIT', Quantity: '1', 'Borrowed on': '2026-01-02' },
+  });
+  assert.equal(response.status, 201);
+  assert.equal(response.value.componentId, 'RBK-EXTRA-0001');
+});
+
 test('identifies which spreadsheet read failed during bootstrap', async () => {
   const failure = () => Promise.reject(new Error('connection timed out'));
   const store = { read: async () => ({ libraries, edits: {} }) };

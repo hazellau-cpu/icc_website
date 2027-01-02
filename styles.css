@@ -754,6 +754,44 @@ kbd {
   min-height: 110px;
 }
 
+.borrowing-components {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#recordForm:has(.borrowing-components) {
+  max-height: 65vh;
+  overflow-y: auto;
+}
+
+.borrowing-components legend {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.borrowing-component-list {
+  max-height: 180px;
+  overflow-y: auto;
+  margin-top: 7px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.modal .borrowing-component-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.modal .borrowing-component-option:hover { background: #edf4f5; }
+.modal .borrowing-component-option input { width: auto; margin: 0; }
+.borrowing-component-empty { padding: 10px 12px; color: var(--text-soft); }
+
 .modal .primary-button {
   margin-top: 10px;
   width: 100%;

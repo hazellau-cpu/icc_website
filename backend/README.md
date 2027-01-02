@@ -86,6 +86,8 @@ Robot carry status changes are recorded with the date only on the student's prof
 
 Today's Students Quick Notes save as drafts on field change; **Save note** adds a dated entry to the selected student's Quick Note History immediately. Replace the text and save again to add another entry. Saved notes share the 512 KiB `daily-lesson-drafts` limit, and save errors must be resolved rather than assuming an entry was recorded.
 
+In the borrowing form, search for a component and select it from the list before saving. ROBOKIT students can borrow parts from the ROBOKIT catalog even when no level requirement is recorded; other kits continue to use the student's checklist.
+
 For automatic upgrades only, earlier Robot lessons also count when the robot matches exactly one current template entry and cannot be matched to any recorded previous pathway or its completed-robot snapshot. Earlier Coding lessons count only when their course identifies the new pathway, or when a CodeMonkey level identifies its part; generic CodeCombat level numbers remain in history without being credited. Earlier lessons on the upgrade date need a start time before the recorded upgrade time. Manually changed pathways keep their existing date cutoff.
 
 Using a separate dashboard spreadsheet is safer: when reusing the starter spreadsheet, the runtime service account requires Editor access to the whole file, and everyone with access to that file can see the dashboard data. Confirm the spreadsheet's existing sharing settings before storing dashboard data there.

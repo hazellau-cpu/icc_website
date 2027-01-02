@@ -199,6 +199,7 @@ const staticAssets = new Map([
   ['/local-calendar-mapping.js', ['local-calendar-mapping.js', 'text/javascript; charset=utf-8']],
   ['/local-pathways.js', ['local-pathways.js', 'text/javascript; charset=utf-8']],
   ['/local-live-sheets.js', ['local-live-sheets.js', 'text/javascript; charset=utf-8']],
+  ['/robokit-extra-components.js', ['robokit-extra-components.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
 

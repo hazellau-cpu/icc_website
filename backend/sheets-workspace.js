@@ -5,6 +5,7 @@ const { sheetsForWorkspace } = require('./google-sheets');
 const { STATE_KEYS, WorkspaceConflictError } = require('./sheets-workspace-store');
 const { planUpgrades, applyUpgrades, hongKongTime, robokitExamStatus } = require('./pathway-auto-upgrade');
 const { robotProgramme, nextRobotProgramme, sameRobotProgramme } = require('./pathway-upgrade-rules');
+const robokitExtraComponents = require('../robokit-extra-components');
 
 const normalize = (value) => String(value || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 const studentId = (value) => String(value || '').trim().toUpperCase();
@@ -19,11 +20,21 @@ const arrayValue = (edits, key, fallback = []) => {
   if (!Array.isArray(value)) throw new Error(`Saved ${key} data must be an array`);
   return value;
 };
-const inventoryFor = (libraries, edits) => arrayValue(edits, 'inventory', libraries.inventory.map((component) => ({
-  ...component, inventory_id: `INV-${component['Component ID']}`, 'Total center qty': '', 'Last counted': '', Notes: '',
-})));
+const inventoryFor = (libraries, edits) => {
+  const catalog = robokitExtraComponents.augmentCatalog(libraries.inventory, libraries.componentLibrary);
+  const existing = arrayValue(edits, 'inventory', catalog.inventory.map((component) => ({
+    ...component, inventory_id: `INV-${component['Component ID']}`, 'Total center qty': '', 'Last counted': '', Notes: '',
+  })));
+  return robokitExtraComponents.addToInventory(existing, catalog.componentLibrary);
+};
 
 function buildWorkspace(libraries, edits, sheetData, starter = null) {
+  const catalog = robokitExtraComponents.augmentCatalog(libraries.inventory, libraries.componentLibrary);
+  const workspaceLibraries = {
+    ...libraries,
+    componentLibrary: catalog.componentLibrary,
+    inventory: catalog.inventory,
+  };
   const savedPathways = Object.hasOwn(edits, 'student-pathways') ? edits['student-pathways'].value : [];
   const validatedPathways = pathways.read({ getItem: () => JSON.stringify(savedPathways) });
   const empty = { robotStudents: [], codingStudents: [], mathStudents: [], robotProgress: [] };
@@ -41,7 +52,7 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
       return pathway ? { ...student, ...(type === 'Robot' ? { program: pathway.programme, autoPromoted: Boolean(pathway.autoPromoted), trackerOverride: Boolean(pathway.trackerOverride) } : { course: pathway.programme }) } : student;
     });
   }
-  const inventory = inventoryFor(libraries, edits);
+  const inventory = inventoryFor(workspaceLibraries, edits);
   const robotProgress = [];
   const componentItems = [];
   for (const student of roster.robotStudents) {
@@ -78,7 +89,7 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
     if (!match) continue;
     const kit = match[1].toUpperCase();
     const level = Number(match[2]);
-    for (const component of libraries.inventory) {
+    for (const component of workspaceLibraries.inventory) {
       const componentKit = String(component.Kit || '').toUpperCase().replace(/^URAO$/, 'UARO');
       const required = Number(component[`Lv${level} total`]);
       if (componentKit !== kit || !Number.isFinite(required) || required <= 0) continue;
@@ -156,7 +167,7 @@ function buildWorkspace(libraries, edits, sheetData, starter = null) {
     robotPrograms: libraries.robotPrograms,
     curriculum: libraries.curriculum,
     robots: libraries.robots,
-    componentLibrary: libraries.componentLibrary,
+    componentLibrary: workspaceLibraries.componentLibrary,
     robotProgressReviews: currentReviews,
     inventory, centerInventory: inventory,
     componentItems,
@@ -341,7 +352,9 @@ function createSheetsWorkspaceRouter({ store, readSpreadsheet, readStarter = nul
     if (method === 'GET' && staticRoutes[path]) {
       const { libraries } = await store.read();
       const [responseKey, dataKey] = staticRoutes[path];
-      send(response, 200, { [responseKey]: libraries[dataKey] });
+      const rows = dataKey === 'componentLibrary'
+        ? robokitExtraComponents.addToComponentLibrary(libraries.componentLibrary, libraries.inventory) : libraries[dataKey];
+      send(response, 200, { [responseKey]: rows });
       return true;
     }
     if (method === 'GET' && ['/centre-inventory', '/borrowings'].includes(path)) {

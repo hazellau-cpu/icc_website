@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
 const pathways = require('../local-pathways');
+const robokitExtraComponents = require('../robokit-extra-components');
 
 function dashboard({ remote = false, fetch: fetchImpl } = {}) {
   const nodes = new Map();
@@ -23,13 +24,14 @@ function dashboard({ remote = false, fetch: fetchImpl } = {}) {
   const window = {
     location: remote ? { hostname: 'dashboard.example.test', origin: 'https://dashboard.example.test' } : { hostname: 'localhost', origin: 'http://localhost' },
     addEventListener() {}, setTimeout() {}, innerWidth: 1200, ICCLocalPathways: pathways,
+    ICCRobokitExtraComponents: robokitExtraComponents,
     ...(remote ? { ICC_AUTH_MODE: 'iap', ICC_API_BASE_URL: '/api', ICC_LIVE_SHEETS: true } : {}),
   };
   const document = { querySelector: node, querySelectorAll: () => [], addEventListener() {} };
-  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date, AbortController, fetch: fetchImpl, clearTimeout() {}, setTimeout() {} });
+  const context = vm.createContext({ window, document, localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, console, URL, URLSearchParams, Intl, Date, AbortController, FormData: class { constructor(form) { return form.entries; } }, fetch: fetchImpl, clearTimeout() {}, setTimeout() {} });
   const source = fs.readFileSync(require.resolve('../app.js'), 'utf8').split('const workspaceData =')[0];
   vm.runInContext(source, context);
-  return { run: (code) => vm.runInContext(code, context), content: node('#content') };
+  return { run: (code) => vm.runInContext(code, context), content: node('#content'), node };
 }
 
 test('student matching uses course and IDs and refuses ambiguous legacy names', () => {
@@ -46,6 +48,81 @@ test('student matching uses course and IDs and refuses ambiguous legacy names', 
   assert.equal(app.run(`studentRecordMatches({studentId:'R1',courseType:'Coding'},state.codingStudents[0])`), true);
   app.run(`state.robotStudents.push({name:'Other',studentId:'R2'})`);
   assert.equal(app.run(`resolveStudentRecord({studentId:'R2'}, 'Robot')`), null);
+});
+
+test('ROBOKIT borrowing offers the full catalog while other kits keep checklist filtering', () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [
+      {name:'Robo student',studentId:'R1',program:'ROBOKIT Lv1'},
+      {name:'AIKIRO student',studentId:'A1',program:'AIKIRO Lv1'}
+    ];
+    state.inventory = window.ICCRobokitExtraComponents.addToInventory([]);
+    state.componentItems = [
+      {studentId:'R1',student:'Robo student',item:'Checklist part'},
+      {studentId:'A1',student:'AIKIRO student',item:'AIKIRO checklist part'}
+    ];
+    window.robokitChoices = borrowingComponentsFor(state.robotStudents[0]).map((row) => row.Component);
+    window.aikiroChoices = borrowingComponentsFor(state.robotStudents[1]).map((row) => row.item);
+  `);
+  assert.equal(app.run('window.robokitChoices.length'), 26);
+  assert.ok(app.run(`window.robokitChoices.includes('Support 40mm')`));
+  assert.deepEqual(Array.from(app.run('window.aikiroChoices')), ['AIKIRO checklist part']);
+});
+
+test('borrowing search filters components and requires a fresh selection for each student', async () => {
+  const app = dashboard();
+  app.run(`
+    state.robotStudents = [
+      {name:'Robo student',studentId:'R1',program:'ROBOKIT Lv1'},
+      {name:'Other student',studentId:'R2',program:'ROBOKIT Lv1'}
+    ];
+    state.inventory = window.ICCRobokitExtraComponents.addToInventory([]);
+  `);
+  const student = app.node('#borrowStudent');
+  const search = app.node('#borrowSearch');
+  const list = app.node('#borrowComponentList');
+  student.value = JSON.stringify({ studentId: 'R1' });
+  search.value = '';
+  app.run(`openBorrowingForm('')`);
+  assert.match(list.innerHTML, /type="radio" name="component"/);
+  assert.doesNotMatch(list.innerHTML, / checked/);
+  search.value = 'SUPPORT 40';
+  search.oninput();
+  assert.match(list.innerHTML, /Support 40mm/);
+  assert.doesNotMatch(list.innerHTML, /Support 35mm/);
+  list.onchange({ target: { name: 'component', value: 'Support 40mm' } });
+  search.oninput();
+  assert.match(list.innerHTML, /value="Support 40mm" required checked/);
+  search.value = 'no such part';
+  search.oninput();
+  assert.match(list.innerHTML, /No matching components/);
+  const notice = { hidden: true, textContent: '' };
+  await app.node('#recordForm').onsubmit({ preventDefault() {}, target: {
+    entries: [['component', ''], ['quantity', '1']],
+    querySelector: () => notice,
+  } });
+  assert.match(notice.textContent, /Select a valid student and component/);
+  student.value = JSON.stringify({ studentId: 'R2' });
+  student.onchange();
+  assert.equal(search.value, '');
+  assert.doesNotMatch(list.innerHTML, / checked/);
+  list.onchange({ target: { name: 'component', value: 'Support 40mm' } });
+  app.run(`
+    services = { BorrowingService: {
+      async createBorrowingLog(record) { window.borrowingSaved = record; },
+      getBorrowingLogs() { return [window.borrowingSaved]; }
+    } };
+    showOperation = () => {};
+  `);
+  const submitButton = { disabled: false };
+  await app.node('#recordForm').onsubmit({ preventDefault() {}, target: {
+    entries: [['component', 'Support 40mm'], ['quantity', '2']],
+    querySelector: (selector) => selector === 'button[type="submit"]' ? submitButton : notice,
+  } });
+  assert.equal(app.run('window.borrowingSaved.studentId'), 'R2');
+  assert.equal(app.run('window.borrowingSaved.item'), 'Support 40mm');
+  assert.equal(app.run(`window.borrowingSaved.sourceRow.Quantity`), '2');
 });
 
 test('today rows, links and edits preserve student and course identities', () => {

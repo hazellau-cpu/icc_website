@@ -62,6 +62,10 @@ for (const configured of [true, false]) test(`protected Sheets-mode bootstrap wo
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const protectedHeaders = { 'x-goog-iap-jwt-assertion': 'valid', 'x-workspace-editor': '11111111-1111-4111-8111-111111111111' };
   const origin = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${origin}/robokit-extra-components.js`)).status, 401);
+  const componentScript = await fetch(`${origin}/robokit-extra-components.js`, { headers: protectedHeaders });
+  assert.equal(componentScript.status, 200);
+  assert.match(await componentScript.text(), /ICCRobokitExtraComponents/);
   for (const icon of ['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png']) {
     assert.equal((await fetch(`${origin}${icon}`)).status, 401);
     for (const method of ['GET', 'HEAD']) {

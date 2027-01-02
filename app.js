@@ -789,6 +789,12 @@ function programmeLabel(value) {
   const kit = clean.match(/^(AIKIRO|ROBOKIT|UARO)/i)?.[1]?.toUpperCase() || '';
   return kit && !clean.endsWith(` - ${kit}`) ? `${clean} - ${kit}` : clean;
 }
+function borrowingComponentsFor(student) {
+  const programme = String(student?.program || student?.sourceRow?.['Course type'] || '');
+  const kit = programme.match(/^(AIKIRO|ROBOKIT|UARO)\b/i)?.[1]?.toUpperCase() || '';
+  if (kit === 'ROBOKIT') return state.inventory.filter((row) => String(row.Kit || '').trim().toUpperCase() === kit);
+  return state.componentItems.filter((row) => belongsToStudent(row, student));
+}
 function programmeVariants() {
   return [...new Set(services.LibraryService.getProgrammes().map((value) => display(value)).filter((name) => /^(AIKIRO|ROBOKIT|UARO)\s+Lv/i.test(name)))].sort((left, right) => {
     const leftMatch = left.match(/^(AIKIRO|ROBOKIT|UARO)\s+Lv(\d+)(?:[_ ](original|additional))?/i) || [];
@@ -2247,36 +2253,50 @@ function openForm(title, fields, submit) {
 }
 function openBorrowingForm(studentOptions) {
   document.querySelector('#modalTitle').textContent = 'Log borrowing';
-  document.querySelector('#recordForm').innerHTML = `<label>Student<select name="student" id="borrowStudent" required>${studentOptions}</select></label><label>Borrowed component<select name="component" id="borrowComponent" required></select></label><label>Quantity<select name="quantity" required>${Array.from({ length: sheetsWorkspaceMode ? 20 : 21 }, (_, index) => sheetsWorkspaceMode ? index + 1 : index).map((value) => `<option value="${value}">${value}</option>`).join('')}</select></label><div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save borrowing</button>`;
+  document.querySelector('#recordForm').innerHTML = `<label>Student<select name="student" id="borrowStudent" required>${studentOptions}</select></label><label>Search components<input type="search" id="borrowSearch" placeholder="Type a component name" autocomplete="off"></label><fieldset class="borrowing-components"><legend>Choose a component</legend><div id="borrowComponentList" class="borrowing-component-list"></div></fieldset><label>Quantity<select name="quantity" required>${Array.from({ length: sheetsWorkspaceMode ? 20 : 21 }, (_, index) => sheetsWorkspaceMode ? index + 1 : index).map((value) => `<option value="${value}">${value}</option>`).join('')}</select></label><div class="auth-error" role="alert" hidden></div><button class="primary-button" type="submit">Save borrowing</button>`;
   const studentSelect = document.querySelector('#borrowStudent');
-  const componentSelect = document.querySelector('#borrowComponent');
+  const search = document.querySelector('#borrowSearch');
+  const componentList = document.querySelector('#borrowComponentList');
+  let selectedComponent = '';
   const selectedBorrower = () => {
     try { return resolveStudentRecord(JSON.parse(studentSelect.value), 'Robot'); } catch { return null; }
   };
   const updateComponents = () => {
     const student = selectedBorrower();
-    const rows = state.componentItems.filter((row) => belongsToStudent(row, student));
-    componentSelect.innerHTML = rows.length ? rows.map((row) => `<option value="${escapeHtml(row.item)}">${text(row.item)} · ${text(row.tier)}</option>`).join('') : '<option value="">No checklist components</option>';
+    const query = search.value.trim().toLowerCase();
+    const rows = borrowingComponentsFor(student).filter((row) => String(row.Component || row.item || '').toLowerCase().includes(query));
+    if (!rows.some((row) => (row.Component || row.item) === selectedComponent)) selectedComponent = '';
+    componentList.innerHTML = rows.length ? rows.map((row) => {
+      const item = row.Component || row.item;
+      const tier = row.Tier || row.tier || '';
+      return `<label class="borrowing-component-option"><input type="radio" name="component" value="${escapeHtml(item)}" required${item === selectedComponent ? ' checked' : ''}><span>${text(item)}${tier ? ` · ${text(tier)}` : ''}</span></label>`;
+    }).join('') : '<div class="borrowing-component-empty">No matching components.</div>';
   };
-  studentSelect.onchange = updateComponents;
+  search.oninput = updateComponents;
+  componentList.onchange = (event) => {
+    if (event.target.name === 'component') selectedComponent = event.target.value;
+  };
+  studentSelect.onchange = () => { selectedComponent = ''; search.value = ''; updateComponents(); };
   updateComponents();
   document.querySelector('#modalBackdrop').hidden = false;
   document.querySelector('#recordForm').onsubmit = async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const student = selectedBorrower();
-    const checklist = state.componentItems.filter((row) => belongsToStudent(row, student));
-    const component = checklist.find((row) => row.item === data.component);
+    const components = borrowingComponentsFor(student);
+    const component = components.find((row) => (row.Component || row.item) === data.component);
     if (!student || !component) {
       const notice = event.target.querySelector('[role="alert"]');
       notice.hidden = false;
-      notice.textContent = 'Select a valid student and checklist component.';
+      notice.textContent = 'Select a valid student and component.';
       return;
     }
     const submitButton = event.target.querySelector('button[type="submit"]');
     submitButton.disabled = true;
     try {
-      await services.BorrowingService.createBorrowingLog({ item: component.item, borrower: student.name, studentId: jamesStudentIdOf(student), status: 'Still borrowing', sourceRow: { Student: student.name, 'Student ID': jamesStudentIdOf(student), 'Course Type': 'Robot', Component: component.item, Quantity: data.quantity, Kit: component.kit, Status: 'Still borrowing', 'Borrowed on': today(), 'Returned on': '' } });
+      const item = component.Component || component.item;
+      const kit = component.Kit || component.kit;
+      await services.BorrowingService.createBorrowingLog({ item, borrower: student.name, studentId: jamesStudentIdOf(student), status: 'Still borrowing', sourceRow: { Student: student.name, 'Student ID': jamesStudentIdOf(student), 'Course Type': 'Robot', Component: item, Quantity: data.quantity, Kit: kit, Status: 'Still borrowing', 'Borrowed on': today(), 'Returned on': '' } });
       state.borrowings = services.BorrowingService.getBorrowingLogs();
       save('borrowings', state.borrowings);
       document.querySelector('#modalBackdrop').hidden = true;
@@ -2725,8 +2745,13 @@ workspaceData.then(async (value) => {
     const saved = matches.length === 1 ? matches[0] : null;
     return saved ? { ...row, studentQty: saved.studentQty, quantityStatus: quantityResult(row.requiredQty, saved.studentQty), sourceRow: { ...row.sourceRow, Notes: saved.sourceRow?.Notes || row.sourceRow?.Notes || '' } } : row;
   });
+  const robokitCatalog = window.ICCRobokitExtraComponents.augmentCatalog(state.inventory, state.componentLibrary);
+  state.componentLibrary = robokitCatalog.componentLibrary;
+  state.inventory = robokitCatalog.inventory;
   const savedInventory = localWorkspaceAllowed ? load('inventory', []) : []; const savedInventoryByKey = new Map(savedInventory.map((row) => [`${row.Kit}:${row.Component}`, row]));
   state.inventory = state.inventory.map((row) => { const saved = savedInventoryByKey.get(`${row.Kit}:${row.Component}`); return saved ? { ...row, 'Total center qty': saved['Total center qty'], 'Last counted': saved['Last counted'] || row['Last counted'], Notes: saved.Notes || row.Notes } : row; });
+  if (localWorkspaceAllowed) state.centerInventory = window.ICCRobokitExtraComponents.addToInventory(state.centerInventory, state.componentLibrary);
+  window.__ICC_LOCAL_STATE__ = { ...state };
   const savedProgressRaw = localWorkspaceAllowed && useSavedLocalWorkspaceEdits
     ? localStorage.getItem('icc-robot-progress') : null;
   let savedProgress;

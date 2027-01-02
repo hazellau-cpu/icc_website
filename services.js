@@ -40,12 +40,14 @@
   function createServices() {
     const request = (endpoint, method = 'GET', body) => window.apiRequest(endpoint, method, body);
     const cache = { programmes: [], curriculum: [], robots: [], components: [], inventory: [], borrowings: [] };
+    const withRobokitComponents = (rows) => window.ICCRobokitExtraComponents
+      ? window.ICCRobokitExtraComponents.addToComponentLibrary(rows) : rows;
 
     const hydrateFromState = (state) => {
       cache.programmes = normalizeProgrammes(Array.isArray(state.robotPrograms) ? state.robotPrograms : []);
       cache.curriculum = normalizeCurriculum(Array.isArray(state.curriculum) ? state.curriculum : []);
       cache.robots = normalizeRobots(Array.isArray(state.robots) ? state.robots : []);
-      cache.components = normalizeComponents(Array.isArray(state.componentLibrary) ? state.componentLibrary : []);
+      cache.components = normalizeComponents(withRobokitComponents(Array.isArray(state.componentLibrary) ? state.componentLibrary : []));
       cache.inventory = Array.isArray(state.centerInventory) ? state.centerInventory : (Array.isArray(state.inventory) ? state.inventory : []);
       cache.borrowings = Array.isArray(state.borrowings) ? state.borrowings : [];
     };
@@ -55,7 +57,7 @@
       async load() {
         try {
           const [programmes, curriculum, robots, components] = await Promise.all([request('/programmes'), request('/curriculum'), request('/robots'), request('/components')]);
-          cache.programmes = normalizeProgrammes(list(programmes, 'programmes')); cache.curriculum = normalizeCurriculum(list(curriculum, 'curriculum')); cache.robots = normalizeRobots(list(robots, 'robots')); cache.components = normalizeComponents(list(components, 'components'));
+          cache.programmes = normalizeProgrammes(list(programmes, 'programmes')); cache.curriculum = normalizeCurriculum(list(curriculum, 'curriculum')); cache.robots = normalizeRobots(list(robots, 'robots')); cache.components = normalizeComponents(withRobokitComponents(list(components, 'components')));
         } catch (error) {
           if (window.__ICC_SHEETS_WORKSPACE__) throw error;
           hydrateFromState(window.__ICC_LOCAL_STATE__ || { robotPrograms: [], curriculum: [], robots: [], componentLibrary: [], inventory: [], borrowings: [] });
